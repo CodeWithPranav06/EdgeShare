@@ -108,11 +108,111 @@ def _wordcount(params, payload):
 
 
 TASKS = {"resize": _resize, "hash": _hash, "matmul": _matmul,
-         "montecarlo": _montecarlo, "primes": _primes, "matmul_rows": _matmul_rows,
-         "image_filter": _image_filter, "wordcount": _wordcount}
+         "montecarlo": lambda p, d: run_stepped("montecarlo", p, d),
+         "primes": lambda p, d: run_stepped("primes", p, d),
+         "matmul_rows": lambda p, d: run_stepped("matmul_rows", p, d),
+         "image_filter": _image_filter,
+         "wordcount": lambda p, d: run_stepped("wordcount", p, d)}
 
 
-def run_task(task_type, params, payload=b""):
+# ------------------------------------------------------------- checkpoints
+# Long tasks run in CHECKPOINT_STEPS fixed steps. After each step the worker sends its
+# progress (a "checkpoint") to the coordinator. If the worker dies, the next worker
+# gets the task WITH the checkpoint and continues from that step: only the leftover
+# part is computed again. The steps are fixed, so the answer is identical whether the
+# task ran in one go, or was interrupted and resumed on another laptop.
+CHECKPOINT_STEPS = 20
+
+
+def _bounds(total, k, steps):
+    return total * k // steps, total * (k + 1) // steps
+
+
+def _plan_montecarlo(params, payload):
+    n = params["samples"]
+
+    def step(k, acc):
+        lo, hi = _bounds(n, k, CHECKPOINT_STEPS)
+        rnd = random.Random("%s-%d" % (params["seed"], k))   # each step has its own stream
+        inside = 0
+        for _ in range(hi - lo):
+            x, y = rnd.random(), rnd.random()
+            if x * x + y * y <= 1.0:
+                inside += 1
+        return {"inside": acc["inside"] + inside}
+
+    return CHECKPOINT_STEPS, {"inside": 0}, step, \
+        lambda acc: json.dumps({"inside": acc["inside"], "samples": n}).encode()
+
+
+def _plan_primes(params, payload):
+    start, end = params["start"], params["end"]
+
+    def step(k, acc):
+        lo, hi = _bounds(end - start, k, CHECKPOINT_STEPS)
+        part = json.loads(_primes({"start": start + lo, "end": start + hi}, b""))
+        largest = part["largest"] if part["largest"] is not None else acc["largest"]
+        return {"count": acc["count"] + part["count"], "largest": largest}
+
+    return CHECKPOINT_STEPS, {"count": 0, "largest": None}, step, lambda acc: json.dumps(acc).encode()
+
+
+def _plan_matmul_rows(params, payload):
+    n, r0, r1 = params["n"], params["row_start"], params["row_end"]
+    steps = max(1, min(CHECKPOINT_STEPS, r1 - r0))
+    cache = {}
+
+    def step(k, acc):
+        if "ab" not in cache:                     # rebuilt once per worker, not per step
+            a, b = _matrices(n, params.get("seed", 0))
+            cache["ab"] = (a, list(zip(*b)))
+        a, columns = cache["ab"]
+        lo, hi = _bounds(r1 - r0, k, steps)
+        rows = [[sum(x * y for x, y in zip(a[i], col)) for col in columns] for i in range(r0 + lo, r0 + hi)]
+        return {"rows": acc["rows"] + rows}
+
+    return steps, {"rows": []}, step, lambda acc: json.dumps(acc["rows"]).encode()
+
+
+def _plan_wordcount(params, payload):
+    lines = payload.splitlines(keepends=True)
+    steps = max(1, min(CHECKPOINT_STEPS, len(lines)))
+
+    def step(k, acc):
+        lo, hi = _bounds(len(lines), k, steps)
+        counts = Counter(acc["counts"])
+        counts.update(re.findall(r"[a-z']+", b"".join(lines[lo:hi]).decode("utf-8", "replace").lower()))
+        return {"counts": dict(counts)}
+
+    return steps, {"counts": {}}, step, lambda acc: json.dumps(acc["counts"]).encode()
+
+
+PLANS = {"montecarlo": _plan_montecarlo, "primes": _plan_primes,
+         "matmul_rows": _plan_matmul_rows, "wordcount": _plan_wordcount}
+
+
+def run_stepped(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None):
+    """Run a checkpointable task, starting from `checkpoint` ({"step", "total", "acc"})
+    if given. on_checkpoint(checkpoint) is called after every step but the last."""
+    total, acc, step, finish = PLANS[task_type](params, payload)
+    k = 0
+    if checkpoint and checkpoint.get("total") == total and 0 <= checkpoint.get("step", -1) <= total:
+        k, acc = checkpoint["step"], checkpoint["acc"]
+    while k < total:
+        acc = step(k, acc)
+        k += 1
+        if on_checkpoint and k < total:
+            on_checkpoint({"step": k, "total": total, "acc": acc})
+    return finish(acc)
+
+
+def run_task(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None):
     start = time.perf_counter()
-    result = TASKS[task_type](params, payload)
+    if task_type in PLANS:
+        result = run_stepped(task_type, params, payload, checkpoint, on_checkpoint)
+    else:
+        result = TASKS[task_type](params, payload)
     return result, time.perf_counter() - start
+
+
+run_task.supports_checkpoints = True

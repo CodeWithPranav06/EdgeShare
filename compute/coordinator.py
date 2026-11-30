@@ -50,6 +50,7 @@ class TaskCoordinator:
         self.tasks = {}
         self.task_state = {}
         self.results = {}
+        self.checkpoints = {}             # task_id -> latest progress from its worker
         self.assignments = {}
         self.pending_assignments = {}
         self.events = deque(maxlen=200)       # (time, text, warn), newest last
@@ -160,6 +161,7 @@ class TaskCoordinator:
                 self.task_state[task["task_id"]] = {
                     "state": "pending", "worker": None, "tried_by": [],
                     "attempts": 0, "error": None, "processing_s": None,
+                    "progress": 0.0, "resumed_from": None,
                     "task_type": task.get("task_type"), "name": task.get("name"),
                 }
                 self.recovery.add_task(task)
@@ -216,6 +218,30 @@ class TaskCoordinator:
 
             return None
 
+    def save_checkpoint(self, worker_id, task_id, checkpoint):
+        """Keep a running task's progress, so a replacement worker can continue from it.
+        Ignored unless the sender is the worker currently running that task."""
+        if not isinstance(checkpoint, dict) or "step" not in checkpoint or "total" not in checkpoint:
+            return False
+        with self.lock:
+            if task_id not in self.tasks or self.assignments.get(task_id) != worker_id:
+                return False
+            self.checkpoints[task_id] = checkpoint
+            self.task_state[task_id]["progress"] = round(checkpoint["step"] / max(1, checkpoint["total"]), 3)
+            return True
+
+    def checkpoint_of(self, task_id):
+        """The latest checkpoint of a task (sent with the task when it is handed out again)."""
+        with self.lock:
+            checkpoint = self.checkpoints.get(task_id)
+            if checkpoint and self.task_state[task_id]["attempts"] > 1 and \
+                    self.task_state[task_id].get("resumed_from") is None:
+                self.task_state[task_id]["resumed_from"] = self.task_state[task_id]["progress"]
+                self._event("task %s resumes at %d%% on %s (not from the start)"
+                            % (task_id, round(100 * self.task_state[task_id]["progress"]),
+                               self.task_state[task_id]["worker"]))
+            return checkpoint
+
     def mark_running(self, worker_id, task_id):
         """The task was sent to the worker."""
         with self.lock:
@@ -252,7 +278,8 @@ class TaskCoordinator:
                 "processing_s": processing_s,
                 "worker_id": worker_id,
             }
-            state.update(state="completed", worker=worker_id, processing_s=processing_s)
+            state.update(state="completed", worker=worker_id, processing_s=processing_s, progress=1.0)
+            self.checkpoints.pop(task_id, None)
             self.worker_info.setdefault(worker_id, {"completed": 0})["completed"] += 1
             return True
 

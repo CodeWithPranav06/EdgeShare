@@ -82,6 +82,14 @@ python main.py submit photo.jpg --host 192.168.1.20 --out results
 
 Each result is `output/<name>_resized.png`. The summary lists which worker resized each image.
 
+## Checkpoints: an interrupted task continues where it stopped
+
+Monte Carlo, prime counting, matrix multiplication and word count run in 20 fixed steps. Every second
+the worker sends its progress to the coordinator. If the worker dies halfway, the next worker receives
+the task **with that checkpoint** and computes only the leftover steps; the answer is identical to an
+uninterrupted run (`tests/test_checkpoints.py`). The Tasks screen shows `↻ from 50%` on a resumed task.
+Image resizing and filters are short and still restart from the beginning.
+
 ## Live graphs and jobs
 
 Scroll to the fifth screen of the dashboard, **Live Graphs** (or open `http://<coordinator-ip>:8080/#graphs`),
