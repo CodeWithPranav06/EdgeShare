@@ -236,6 +236,7 @@ body {
 .job-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .jobs-table .ok { color: #46d97c; } .jobs-table .bad { color: #ff5a4f; }
 .jobs-table td b { font-weight: 600; }
+.resumed { color: #46d97c; font-size: 11px; white-space: nowrap; }
 .jbar { display: inline-block; width: 70px; height: 4px; background: rgba(255, 255, 255, 0.1); vertical-align: middle; margin-right: 6px; }
 .jbar i { display: block; height: 100%; background: #ff8a3d; }
 .muted { color: #9ca3af; font-size: 13px; font-weight: 300; }
@@ -608,9 +609,9 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         if (d.t % 90 === 30) {                       // a laptop drops off the Wi-Fi
             hp.down = true; hp.state = 'failed';
             const lost = d.tasks.filter(t => t.worker === hp.worker_id && t.state === 'running');
-            lost.forEach(t => { t.state = 'pending'; t.worker = null; });
+            lost.forEach(t => { t.state = 'pending'; t.worker = null; t.resumed_from = 0.45 + Math.round(Math.random() * 4) * 0.05; });
             demoEvent(`worker ${hp.worker_id} failed: no heartbeat for 6 s`, true);
-            if (lost.length) demoEvent(`task ${lost[0].task_id} requeued (attempt ${lost[0].attempts + 1})`, true);
+            if (lost.length) demoEvent(`task ${lost[0].task_id} requeued: resumes at ${Math.round(100 * lost[0].resumed_from)}% from its checkpoint`, true);
         }
         if (d.t % 90 === 50) { hp.down = false; demoEvent(`worker ${hp.worker_id} registered`); }
         d.workers.forEach(w => {
@@ -897,8 +898,10 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         $('tasks-view').innerHTML = tasks.length ? `<table class="tasks"><thead><tr><th>Task</th><th>Image</th><th>State</th>` +
             `<th>Worker</th><th>Tries</th><th>Time</th></tr></thead><tbody>` + tasks.map(t => `<tr>
                 <td>${esc(t.task_id)}</td><td>${esc(t.name || t.task_type || '')}</td>
-                <td class="state" style="--state:${STATE_COLOURS[t.state] || '#9ca3af'}">${esc(t.state)}</td>
-                <td>${esc(t.worker || '-')}</td><td>${esc(t.attempts)}</td>
+                <td class="state" style="--state:${STATE_COLOURS[t.state] || '#9ca3af'}">${esc(t.state)}${
+                    (t.state === 'running' || t.state === 'assigned') && t.progress ? ' ' + esc(Math.round(100 * t.progress)) + '%' : ''}</td>
+                <td>${esc(t.worker || '-')}</td><td>${esc(t.attempts)}${t.resumed_from != null
+                    ? ' <span class="resumed" title="continued from the checkpoint, not restarted">↻ from ' + esc(Math.round(100 * t.resumed_from)) + '%</span>' : ''}</td>
                 <td>${t.processing_s == null ? '-' : esc(t.processing_s.toFixed(2)) + 's'}</td></tr>` +
                 (t.error ? `<tr><td></td><td colspan="5" class="err">${esc(t.error)}</td></tr>` : '')).join('') +
             `</tbody></table>` : '<p class="muted">No tasks yet. Drop images on this page or press “Submit images”.</p>';

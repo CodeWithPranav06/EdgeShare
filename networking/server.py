@@ -140,14 +140,18 @@ def send_next_task(peer, coordinator):
         return False
 
     payload = task.get("payload", b"")
+    header = {
+        "type": "TASK",
+        "task_id": task["task_id"],
+        "task_type": task["task_type"],
+        "params": task.get("params", {}),
+        "sha256": sha256_hex(payload),
+    }
+    checkpoint = coordinator.checkpoint_of(task["task_id"])
+    if checkpoint:
+        header["checkpoint"] = checkpoint      # resume: skip the part already done
     try:
-        peer.send({
-            "type": "TASK",
-            "task_id": task["task_id"],
-            "task_type": task["task_type"],
-            "params": task.get("params", {}),
-            "sha256": sha256_hex(payload),
-        }, payload)
+        peer.send(header, payload)
     except OSError:
         coordinator.worker_disconnected(peer.worker_id, "could not send task")
         return False
@@ -204,6 +208,11 @@ def handle_worker(conn, registry, coordinator, lock, first_message=None, addr=No
                 else:
                     coordinator.fail_task(peer.worker_id, task_id, "result corrupted in transfer")
                 peer.send({"type": "ACK", "task_id": task_id})
+
+            elif msg_type == "PROGRESS":
+                # a checkpoint: if this worker dies, the next one continues from here
+                coordinator.save_checkpoint(peer.worker_id, header.get("task_id"),
+                                            header.get("checkpoint"))
 
             elif msg_type == "ERROR":
                 task_id = header.get("task_id")

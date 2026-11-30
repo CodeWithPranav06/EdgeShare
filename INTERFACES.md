@@ -8,6 +8,7 @@ Agree on these before coding. To change one, tell the team first and update this
 | Message types | REGISTER, ACK, STATUS, TASK, RESULT, HEARTBEAT, ERROR, SUBMIT | A, B, C, D |
 | Register | `{type: REGISTER, worker_id, status}` → `ACK`, or `ERROR` if that `worker_id` is already connected | worker to A |
 | Heartbeat | `{type: HEARTBEAT, worker_id, status}` every `config.HEARTBEAT_INTERVAL_S`, also while a task runs → `ACK` | worker to A, B |
+| Progress | `{type: PROGRESS, task_id, checkpoint: {step, total, acc}}` at most every `CHECKPOINT_EVERY_S`; a re-sent `TASK` carries `checkpoint` so the next worker resumes | worker to A, A to worker |
 | Queue replica | `{type: REPLICA, op: reset}`, `{op: add, task_id, task_type, params, name, sha256}` + payload, `{op: done, task_ids}`: the coordinator's unfinished tasks, kept on the first worker in the succession list | A to that worker |
 | Succession list | REGISTER and HEARTBEAT `ACK`s carry `successors: [{worker_id, host}, ...]` (workers in join order) | A to workers |
 | Task message header | `{type: TASK, task_id, task_type, params, sha256}` + payload bytes | B to worker |

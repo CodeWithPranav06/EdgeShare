@@ -94,8 +94,30 @@ class WorkerSession:
             self.send({"type": "ERROR", "task_id": task_id,
                        "reason": "task data corrupted in transfer"})
             return False
+        checkpoint = header.get("checkpoint")
+        if checkpoint:
+            print(f"[worker] resuming {task_id} from step {checkpoint.get('step')}/{checkpoint.get('total')}"
+                  " (another worker did the first part)")
+        last_sent = [0.0]
+
+        def save(cp):
+            # send progress at most every CHECKPOINT_EVERY_S, so the network is not flooded
+            now = time.monotonic()
+            if now - last_sent[0] < config.CHECKPOINT_EVERY_S:
+                return
+            last_sent[0] = now
+            try:
+                self.send({"type": "PROGRESS", "task_id": task_id, "checkpoint": cp,
+                           "step": cp["step"], "total": cp["total"]})
+            except OSError:
+                pass                              # the connection loss is handled elsewhere
+
         try:
-            result, elapsed = self.task_fn(header["task_type"], header.get("params", {}), payload)
+            if getattr(self.task_fn, "supports_checkpoints", False):
+                result, elapsed = self.task_fn(header["task_type"], header.get("params", {}), payload,
+                                               checkpoint=checkpoint, on_checkpoint=save)
+            else:
+                result, elapsed = self.task_fn(header["task_type"], header.get("params", {}), payload)
         except Exception as exc:                  # report the failure instead of dying
             self.send({"type": "ERROR", "task_id": task_id,
                        "reason": "%s: %s" % (type(exc).__name__, exc)})
