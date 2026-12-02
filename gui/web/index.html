@@ -237,6 +237,21 @@ body {
 .jobs-table .ok { color: #46d97c; } .jobs-table .bad { color: #ff5a4f; }
 .jobs-table td b { font-weight: 600; }
 .resumed { color: #46d97c; font-size: 11px; white-space: nowrap; }
+.jcard { border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+.jcard .jhead { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.jcard .jhead b { font-size: 15px; }
+.jcard .jstate { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; color: #ff8a3d; }
+.jcard .jstate.done { color: #46d97c; } .jcard .jstate.failed { color: #ff5a4f; }
+.jcard .jprog { height: 6px; background: rgba(255,255,255,0.1); margin: 10px 0 8px; }
+.jcard .jprog i { display: block; height: 100%; background: #ff8a3d; transition: width .4s; }
+.jcard .jstats { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: #d1d5db; }
+.jcard .jstats b { color: #fff; }
+.jcard .jres { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin-top: 12px; font-size: 12px; }
+.jcard .jres dt { color: #9ca3af; } .jcard .jres dd { margin: 0; word-break: break-all; }
+.jcard .jres .ok { color: #46d97c; } .jcard .jres .bad { color: #ff5a4f; }
+.jcard a { color: #ff8a3d; }
+.jcard .jimg { display: block; max-width: 100%; max-height: 260px; margin-top: 12px; border-radius: 6px; }
+.jcard .jtasks { margin-top: 10px; font-size: 11px; color: #9ca3af; }
 .jbar { display: inline-block; width: 70px; height: 4px; background: rgba(255, 255, 255, 0.1); vertical-align: middle; margin-right: 6px; }
 .jbar i { display: block; height: 100%; background: #ff8a3d; }
 .muted { color: #9ca3af; font-size: 13px; font-weight: 300; }
@@ -450,6 +465,15 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
     <span class="muted" id="output-dir"></span>
   </div>
   <div id="uploads-view" class="uploads"></div>
+  <h3>Run a job</h3>
+  <div>
+    <div class="job-btns">
+      <button data-job="montecarlo">Monte Carlo π</button><button data-job="matmul">Matrix multiply</button>
+      <button data-job="primes">Prime count</button><button data-job="image_filter">Image blur</button>
+      <button data-job="wordcount">Word count</button>
+    </div>
+    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result, whether the answers match and the real speedup.</p></div>
+  </div>
   <h3>Tasks</h3>
   <div id="tasks-view"></div>
 </section>
@@ -463,15 +487,6 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
   <div class="g3d" id="g3d-hist"><span class="hint">drag to rotate</span></div>
   <h3><span>Work done per laptop</span><span id="bars-note"></span></h3>
   <div class="g3d bars" id="g3d-bars"><span class="hint">height = tasks done · glow = avg task time</span></div>
-  <h3>Run a job</h3>
-  <div>
-    <div class="job-btns">
-      <button data-job="montecarlo">Monte Carlo π</button><button data-job="matmul">Matrix multiply</button>
-      <button data-job="primes">Prime count</button><button data-job="image_filter">Image blur</button>
-      <button data-job="wordcount">Word count</button>
-    </div>
-    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the table shows whether the answers match and the real speedup.</p></div>
-  </div>
 </section>
 
 <div class="toasts" id="toasts"></div>
@@ -718,6 +733,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         renderTasks(state);
         recordHistory(state);
         renderGraphPanel(state);
+        renderJobs(state);
     }
 
     // ------------------------------------------------------------ live graphs
@@ -751,6 +767,66 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
 
     const JOB_NAMES = { montecarlo: 'Monte Carlo π', matmul: 'Matrix multiply', primes: 'Prime count',
                         image_filter: 'Image blur', wordcount: 'Word count' };
+    function fmtVal(v) {
+        if (v == null) return '–';
+        if (typeof v === 'number') return v.toLocaleString();
+        if (typeof v === 'object') return esc(JSON.stringify(v));
+        return esc(v);
+    }
+    function jobTaskStats(j, s) {
+        const ids = new Set(j.task_ids || []);
+        const mine = ids.size ? s.tasks.filter(t => ids.has(t.task_id)) : s.tasks.filter(t => t.job === j.id);
+        const c = { pending: 0, running: 0, completed: 0, failed: 0 }, perWorker = {};
+        let retries = 0, resumed = 0;
+        mine.forEach(t => {
+            if (t.state === 'completed') c.completed++;
+            else if (t.state === 'failed') c.failed++;
+            else if (t.state === 'running' || t.state === 'assigned') c.running++;
+            else c.pending++;
+            if (t.state === 'completed' && t.worker) perWorker[t.worker] = (perWorker[t.worker] || 0) + 1;
+            retries += Math.max(0, (t.attempts || 1) - 1);
+            if (t.resumed_from != null) resumed++;
+        });
+        return { c, perWorker, retries, resumed, total: mine.length };
+    }
+    function renderJobs(s) {
+        const jobs = (s.jobs || []).slice().reverse();
+        if (!jobs.length) return;
+        const html = jobs.map(j => {
+            const live = j.state === 'running' || j.state === 'verifying';
+            const total = j.tasks || 0, pct = total ? Math.round(100 * j.done / total) : 0;
+            const st = jobTaskStats(j, s);
+            const stateText = j.state === 'verifying' ? 'merging · checking on one laptop' : j.state;
+            const perWorker = Object.keys(st.perWorker).length ? st.perWorker : (j.by_worker || {});
+            const workers = Object.entries(perWorker).sort().map(([w, n]) => `${esc(w)} <b>${esc(n)}</b>`).join(' · ') || '–';
+            let body = `<div class="jprog"><i style="width:${j.state === 'done' ? 100 : pct}%"></i></div><div class="jstats">` +
+                `<span><b>${esc(j.done)}/${esc(total || '…')}</b> tasks (${pct}%)</span>` +
+                `<span>running <b>${esc(st.c.running)}</b></span><span>queued <b>${esc(st.c.pending)}</b></span>` +
+                `<span>failed <b>${esc(st.c.failed || j.failed || 0)}</b></span>` +
+                (st.retries ? `<span>retries <b>${esc(st.retries)}</b></span>` : '') +
+                (st.resumed ? `<span class="resumed">↻ ${esc(st.resumed)} resumed from checkpoint</span>` : '') +
+                (j.elapsed_s != null ? `<span>elapsed <b>${esc(Number(j.elapsed_s).toFixed(1))}s</b></span>` : '') +
+                `</div><div class="jtasks">tasks per laptop: ${workers}</div>`;
+            if (j.state === 'done' && j.answer) {
+                body += '<dl class="jres"><dt>Result</dt><dd><b>' + jobAnswer(j) + '</b></dd>' +
+                    Object.entries(j.answer).map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${fmtVal(v)}</dd>`).join('') +
+                    `<dt>Shared on laptops</dt><dd>${j.wall_s != null ? esc(j.wall_s.toFixed(2)) + ' s' : '–'}</dd>` +
+                    `<dt>Worker compute</dt><dd>${j.compute_s != null ? esc(j.compute_s.toFixed(2)) + ' s total' : '–'}</dd>` +
+                    `<dt>One laptop</dt><dd>${j.single_laptop_s != null ? esc(j.single_laptop_s.toFixed(2)) + ' s' : '–'}</dd>` +
+                    `<dt>Speedup</dt><dd>${j.speedup != null ? `<b style="color:${j.speedup >= 1 ? '#46d97c' : '#f2c14e'}">${esc(j.speedup.toFixed(2))}×</b>` +
+                        (j.speedup < 1 ? ' (slower than one laptop: sharing the work costs more than it saves)' : '') : '–'}</dd>` +
+                    `<dt>Same answer as one laptop</dt><dd>${j.correct == null ? '–' : j.correct ? '<span class="ok">✓ identical</span>' : '<span class="bad">✗ differs</span>'}</dd></dl>`;
+                if (j.has_output && !demo) body += `<img class="jimg" alt="job result" src="/api/job/${encodeURIComponent(j.id)}.png">`;
+            } else if (j.state === 'failed') {
+                body += `<div class="err" style="color:#ffb4ad;margin-top:10px">${esc((j.errors || ['failed']).join('; '))}</div>`;
+            }
+            return `<div class="jcard"><div class="jhead"><b>${esc(JOB_NAMES[j.job] || j.job)}</b>` +
+                `<span class="jstate ${esc(j.state)}">${esc(live ? stateText + '…' : stateText)}</span></div>${body}</div>`;
+        }).join('');
+        if (html !== lastJobsHtml) { lastJobsHtml = html; $('jobs-view').innerHTML = html; }   // no image flicker
+    }
+    var lastJobsHtml = '';
+
     function jobAnswer(j) {
         const a = j.answer;
         if (!a) return esc((j.errors || []).join('; ') || 'working…');
@@ -775,20 +851,6 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         ].map(([n, label]) => `<div><b>${esc(n)}</b><span>${esc(label)}</span></div>`).join('');
         $('bars-note').textContent = s.strategy.replace('_', '-') + ' scheduler';
 
-        const jobs = (s.jobs || []).slice().reverse();
-        if (!jobs.length) return;
-        $('jobs-view').innerHTML = '<table class="tasks jobs-table"><thead><tr><th>Job</th><th>Answer</th><th>1 laptop</th>' +
-            '<th>Shared</th><th>Speedup</th><th></th></tr></thead><tbody>' + jobs.map(j => {
-                const running = j.state === 'running';
-                const pct = j.tasks ? Math.round(100 * j.done / j.tasks) : 0;
-                return '<tr><td>' + esc(JOB_NAMES[j.job] || j.job) + '</td><td>' +
-                    (running ? `<span class="jbar"><i style="width:${pct}%"></i></span>${esc(j.done)}/${esc(j.tasks || '…')}` : jobAnswer(j)) +
-                    '</td><td>' + (j.single_laptop_s != null ? esc(j.single_laptop_s.toFixed(2)) + 's' : '–') +
-                    '</td><td>' + (j.wall_s != null ? esc(j.wall_s.toFixed(2)) + 's' : '–') +
-                    '</td><td>' + (j.speedup != null ? `<b style="color:${j.speedup >= 1 ? '#46d97c' : '#f2c14e'}">${esc(j.speedup.toFixed(2))}×</b>` : '–') +
-                    '</td><td>' + (j.correct == null ? (j.state === 'failed' ? '<span class="bad">failed</span>' : '')
-                        : j.correct ? '<span class="ok">✓ same</span>' : '<span class="bad">✗ differs</span>') + '</td></tr>';
-            }).join('') + '</tbody></table>';
     }
 
     // ----------------------------------------------------------------- render

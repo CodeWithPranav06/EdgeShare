@@ -63,10 +63,13 @@ def run_local(tasks):
 
 
 def run_job(job_type, host="127.0.0.1", port=config.COORDINATOR_PORT, verify=True,
-            parallel=PARALLEL, on_progress=None, **options):
+            parallel=PARALLEL, on_progress=None, on_start=None, **options):
     """Split, run on the workers, merge, and (optionally) verify against one laptop.
-    on_progress(done, total) is called after each task. Returns a summary dict."""
+    on_progress(done, total) is called after each task; on_start(tasks) once after the split.
+    Returns a summary dict."""
     tasks = jobs.split(job_type, **options)
+    if on_start:
+        on_start(tasks)
     start = time.perf_counter()
     reports, done = {}, 0
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
