@@ -11,20 +11,20 @@ import pytest
 
 from benchmark import correctness_check as cc
 from benchmark import experiment_runner as er
-from benchmark.baseline_benchmark import HashTask, MatmulTask
+from benchmark.baseline_benchmark import EnhanceTask, SortTask
 from benchmark.fault_injection import FaultInjector
 
 
 # ---- pieces that do not need the team's code -------------------------------------
 
 def test_build_tasks_unique_ordered_ids():
-    tasks = er.build_tasks("hash", list(range(20)), chunk=8)
+    tasks = er.build_tasks("sort", list(range(20)), chunk=8)
     assert [t["task_id"] for t in tasks] == ["T0000", "T0001", "T0002"]
     assert [t["cost"] for t in tasks] == [8, 8, 4]
     assert [x for t in tasks for x in t["payload"]] == list(range(20))
 
 
-@pytest.mark.parametrize("task_type,task_class,size", [("hash", HashTask, 6), ("matmul", MatmulTask, 24)])
+@pytest.mark.parametrize("task_type,task_class,size", [("enhance", EnhanceTask, 2), ("sort", SortTask, 25)])
 def test_split_compute_merge_equals_baseline(tmp_path, task_type, task_class, size):
     """Cutting the job into tasks, computing them separately and merging gives the baseline digest."""
     task = task_class()
@@ -43,13 +43,13 @@ def test_split_compute_merge_equals_baseline(tmp_path, task_type, task_class, si
 def test_make_plan_shapes():
     kwargs = dict(sizes_table=er.SIZES, available_images=500, max_workers=3,
                   strategies=["round_robin", "resource_weighted"], default_strategy="resource_weighted")
-    e2 = er.make_plan("E2", ["matmul"], **kwargs)
+    e2 = er.make_plan("E2", ["enhance"], **kwargs)
     assert [c["workers"] for c in e2] == [1, 2, 3] and len({c["size"] for c in e2}) == 1
-    assert len(er.make_plan("E3", ["matmul"], **kwargs)) == 4                   # four job sizes
-    assert {c["strategy"] for c in er.make_plan("E5", ["hash"], **kwargs)} == {"round_robin", "resource_weighted"}
-    assert all(c["loaded"] for c in er.make_plan("E6", ["hash"], **kwargs))
+    assert len(er.make_plan("E3", ["enhance"], **kwargs)) == 4                  # four job sizes
+    assert {c["strategy"] for c in er.make_plan("E5", ["sort"], **kwargs)} == {"round_robin", "resource_weighted"}
+    assert all(c["loaded"] for c in er.make_plan("E6", ["sort"], **kwargs))
     with pytest.raises(ValueError):
-        er.make_plan("E9", ["hash"], **kwargs)
+        er.make_plan("E9", ["sort"], **kwargs)
 
 
 def test_make_plan_limits_resize_to_available_images():
@@ -86,8 +86,8 @@ def _read(path):
 def test_e1_and_e2_rows_are_correct(tmp_path, coordinator_class):
     ctx = er.Context(None, str(tmp_path / "no_baseline.csv"), str(tmp_path / "results.csv"))
     try:
-        er.run_experiment(ctx, coordinator_class, "E1", ["hash", "matmul"], 1, True, 2)
-        er.run_experiment(ctx, coordinator_class, "E2", ["matmul"], 1, True, 2)
+        er.run_experiment(ctx, coordinator_class, "E1", ["enhance", "sort"], 1, True, 2)
+        er.run_experiment(ctx, coordinator_class, "E2", ["sort"], 1, True, 2)
     finally:
         ctx.close()
     rows = _read(tmp_path / "results.csv")
@@ -103,7 +103,7 @@ def test_rows_reach_team_log_run(tmp_path, monkeypatch, coordinator_class):
     ctx = er.Context(None, str(tmp_path / "no_baseline.csv"), str(tmp_path / "results.csv"),
                      log_run=run_experiments.log_run)
     try:
-        er.run_experiment(ctx, coordinator_class, "E1", ["hash"], 1, True, 1)
+        er.run_experiment(ctx, coordinator_class, "E1", ["sort"], 1, True, 1)
     finally:
         ctx.close()
     rows = _read(tmp_path / "team" / "results.csv")
@@ -114,7 +114,7 @@ def test_rows_reach_team_log_run(tmp_path, monkeypatch, coordinator_class):
 def test_e4_kills_a_worker_and_loses_no_task(tmp_path, coordinator_class):
     ctx = er.Context(None, str(tmp_path / "no_baseline.csv"), str(tmp_path / "results.csv"))
     try:
-        er.run_experiment(ctx, coordinator_class, "E4", ["matmul"], 1, True, 3, kill_at=0.4)
+        er.run_experiment(ctx, coordinator_class, "E4", ["enhance"], 1, True, 3, kill_at=0.4)
     finally:
         ctx.close()
     control, fault = _read(tmp_path / "results.csv")

@@ -468,11 +468,12 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
   <h3>Run a job</h3>
   <div>
     <div class="job-btns">
-      <button data-job="montecarlo">Monte Carlo π</button><button data-job="matmul">Matrix multiply</button>
-      <button data-job="primes">Prime count</button><button data-job="image_filter">Image blur</button>
-      <button data-job="wordcount">Word count</button>
+      <button data-job="enhance" title="denoise, contrast, colour and sharpen 16 photos (heavy)">Enhance photos</button><button data-job="denoise" title="median-filter noise removal on a 24 MP image (heavy)">Denoise image</button>
+      <button data-job="resize" title="resize 16 photos to 1280 px">Resize photos</button><button data-job="blur" title="Gaussian blur of a 24 MP image">Blur image</button>
+      <button data-job="edges" title="Sobel edge detection on a 24 MP image">Edge detect</button><button data-job="upscale" title="enlarge a 6 MP image to 24 MP">Upscale 2×</button>
+      <button data-job="sort" title="TeraSort-style sort of 1 million 100-byte records">Sort records</button>
     </div>
-    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result, whether the answers match and the real speedup.</p></div>
+    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result (picture or download), whether the answers match and the real speedup. Enhance and Denoise are the heavy ones.</p></div>
   </div>
   <h3>Tasks</h3>
   <div id="tasks-view"></div>
@@ -581,11 +582,13 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         demoEvent(`${names.length} task(s) submitted`);
     }
     const DEMO_JOBS = {
-        montecarlo: { tasks: 40, one: 9.8, answer: { pi_estimate: 3.141713, samples: 20000000 } },
-        matmul: { tasks: 30, one: 7.4, answer: { n: 300, trace: 22429.36 } },
-        primes: { tasks: 40, one: 0.9, answer: { count: 1857859, primes_below: 30000000 } },
-        image_filter: { tasks: 16, one: 0.8, answer: { size: '2400x1600', filter: 'blur' } },
-        wordcount: { tasks: 24, one: 1.6, answer: { words: 1500000, distinct: 104, top: [] } },
+        enhance: { tasks: 16, one: 59.5, answer: { photos: 16, megapixels: 96 } },
+        denoise: { tasks: 24, one: 35.5, answer: { size: '6000x4000', strips: 24, filter_size: 5 } },
+        resize: { tasks: 16, one: 4.4, answer: { photos: 16, megapixels: 17.5 } },
+        blur: { tasks: 16, one: 2.8, answer: { size: '6000x4000', strips: 16, radius: 20 } },
+        edges: { tasks: 16, one: 2.3, answer: { size: '6000x4000', strips: 16 } },
+        upscale: { tasks: 16, one: 4.7, answer: { size: '6000x4000', strips: 16, from: '3000x2000' } },
+        sort: { tasks: 24, one: 0.5, answer: { records: 1000000, megabytes: 100, sorted: true } },
     };
     DEMO.jobs = [];
     function demoJob(type) {
@@ -599,7 +602,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         DEMO.jobs.forEach(j => {
             j.done = DEMO.tasks.filter(t => t.job === j.id && t.state === 'completed').length;
             if (j.state === 'running' && j.done === j.tasks) {
-                const spec = DEMO_JOBS[j.job], light = spec.one < 2;
+                const spec = DEMO_JOBS[j.job], light = spec.one < 10;   // light jobs: transfer costs more than the work
                 Object.assign(j, { state: 'done', answer: spec.answer, single_laptop_s: spec.one, correct: true,
                                    wall_s: light ? spec.one * 1.6 : spec.one / 2.6 });
                 j.speedup = j.single_laptop_s / j.wall_s;
@@ -765,8 +768,8 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         ES.histVersion++;
     }
 
-    const JOB_NAMES = { montecarlo: 'Monte Carlo π', matmul: 'Matrix multiply', primes: 'Prime count',
-                        image_filter: 'Image blur', wordcount: 'Word count' };
+    const JOB_NAMES = { enhance: 'Enhance photos', denoise: 'Denoise image', resize: 'Resize photos',
+                        blur: 'Blur image', edges: 'Edge detect', upscale: 'Upscale 2×', sort: 'Sort records' };
     function fmtVal(v) {
         if (v == null) return '–';
         if (typeof v === 'number') return v.toLocaleString();
@@ -816,7 +819,8 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
                     `<dt>Speedup</dt><dd>${j.speedup != null ? `<b style="color:${j.speedup >= 1 ? '#46d97c' : '#f2c14e'}">${esc(j.speedup.toFixed(2))}×</b>` +
                         (j.speedup < 1 ? ' (slower than one laptop: sharing the work costs more than it saves)' : '') : '–'}</dd>` +
                     `<dt>Same answer as one laptop</dt><dd>${j.correct == null ? '–' : j.correct ? '<span class="ok">✓ identical</span>' : '<span class="bad">✗ differs</span>'}</dd></dl>`;
-                if (j.has_output && !demo) body += `<img class="jimg" alt="job result" src="/api/job/${encodeURIComponent(j.id)}.png">`;
+                if (j.has_output && !demo && j.output_ext === 'png')       // big-image jobs: show the picture
+                    body += `<a href="/api/job/${encodeURIComponent(j.id)}.png" target="_blank"><img class="jimg" alt="job result" src="/api/job/${encodeURIComponent(j.id)}.png"></a>`;
             } else if (j.state === 'failed') {
                 body += `<div class="err" style="color:#ffb4ad;margin-top:10px">${esc((j.errors || ['failed']).join('; '))}</div>`;
             }
@@ -830,13 +834,15 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
     function jobAnswer(j) {
         const a = j.answer;
         if (!a) return esc((j.errors || []).join('; ') || 'working…');
-        if (j.job === 'montecarlo') return 'π ≈ ' + esc(a.pi_estimate);
-        if (j.job === 'primes') return esc(a.count.toLocaleString()) + ' primes below ' + esc(a.primes_below.toLocaleString());
-        if (j.job === 'matmul') return esc(a.n) + '×' + esc(a.n) + ' product';
-        if (j.job === 'image_filter') return esc(a.size) + ' ' + esc(a.filter) + (j.has_output && !demo
-            ? ' · <a href="/api/job/' + encodeURIComponent(j.id) + '.png" target="_blank">image</a>' : '');
-        if (j.job === 'wordcount') return esc(a.words.toLocaleString()) + ' words';
-        return esc(JSON.stringify(a));
+        const link = (label) => j.has_output && !demo
+            ? ' · <a href="/api/job/' + encodeURIComponent(j.id) + '.' + esc(j.output_ext) + '" target="_blank">' + label + '</a>' : '';
+        if (j.job === 'resize' || j.job === 'enhance')
+            return esc(a.photos) + ' photos, ' + esc(a.megapixels) + ' MP' + link('download zip');
+        if (j.job === 'sort')
+            return esc(a.records.toLocaleString()) + ' records ' + (a.sorted ? 'in order' : '<span class="bad">NOT in order</span>') + link('sorted file');
+        if (j.job === 'upscale') return esc(a.from) + ' → ' + esc(a.size) + link('image');
+        return esc(a.size) + (a.radius != null ? ', radius ' + esc(a.radius) : '') +
+            (a.filter_size != null ? ', ' + esc(a.filter_size) + '×' + esc(a.filter_size) + ' filter' : '') + link('image');
     }
     function renderGraphPanel(s) {
         const h = ES.hist, last = (arr) => arr.length ? arr[arr.length - 1] : 0;

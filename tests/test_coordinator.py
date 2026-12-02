@@ -16,7 +16,7 @@ def test_submit_assign_and_complete_task():
 
     task = {
         "task_id": "t1",
-        "task_type": "hash",
+        "task_type": "resize",
         "params": {},
         "payload": b"hello",
     }

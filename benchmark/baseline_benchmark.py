@@ -1,5 +1,5 @@
 """
-baseline_benchmark.py - time the SINGLE-LAPTOP baseline for resize, hash and matmul.
+baseline_benchmark.py - time the SINGLE-LAPTOP baseline for resize, enhance and sort.
 
 This produces T_single for the speedup formula   Speedup = T_single / T_distributed.
 Everything runs on this one machine: no network, no splitting.
@@ -9,7 +9,7 @@ Run from the repo root:
     python -m benchmark.baseline_benchmark --images-dir data/images
 
 Options:
-    --tasks resize hash matmul     which tasks to time (default: all three)
+    --tasks resize enhance sort    which tasks to time (default: all three)
     --repeats 5                    timed runs per size (default 5)
     --out results/baseline.csv     one row per run; a *_summary.csv with mean/std is written too
     --quick                        tiny sizes and 2 repeats, just to check everything works
@@ -17,8 +17,9 @@ Options:
 
 What each task measures (sizes are in the units shown):
     resize  : N images -> 512x512 JPEG, saved to a temp folder (load + resize + save)
-    hash    : N MB of data, SHA-256 of every 1 MB block, then one final hash
-    matmul  : N x N integer matrices multiplied in plain Python (N rows of work)
+    enhance : N generated 1600x1200 photos auto-enhanced (denoise, contrast, colour,
+              sharpen) - CPU heavy, the same code the workers run (compute/tasks.py)
+    sort    : N thousand 100-byte records sorted by key - light work, lots of data
 
 IMPORTANT: the distributed runs must use the SAME task code and the SAME sizes,
 otherwise the speedup is meaningless.
@@ -26,10 +27,8 @@ otherwise the speedup is meaningless.
 
 import argparse
 import csv
-import hashlib
 import os
 import platform
-import random
 import shutil
 import statistics
 import sys
@@ -43,10 +42,10 @@ import psutil
 
 from compute import image_processor as ip
 
-DEFAULT_SIZES = {"resize": [50, 100, 200, 500], "hash": [64, 128, 256, 512], "matmul": [100, 200, 300, 400]}
-QUICK_SIZES = {"resize": [10, 20], "hash": [16, 32], "matmul": [50, 100]}
-UNITS = {"resize": "images", "hash": "MB", "matmul": "rows"}
-BLOCK_BYTES = 1024 * 1024
+DEFAULT_SIZES = {"resize": [50, 100, 200, 500], "enhance": [8, 16, 32, 64], "sort": [100, 200, 400, 800]}
+QUICK_SIZES = {"resize": [10, 20], "enhance": [2, 4], "sort": [10, 20]}
+UNITS = {"resize": "images", "enhance": "photos", "sort": "k records"}
+ENHANCE_PHOTO_SIZE = (1600, 1200)         # 2 megapixels per generated photo
 
 CSV_FIELDS = ["Experiment_ID", "Timestamp", "Task_Type", "Task_Size", "Unit", "Repeat",
               "Total_Time", "Throughput", "Result_Digest", "Machine", "CPU_Cores", "Python", "Pillow"]
@@ -79,39 +78,34 @@ class ResizeTask:
             shutil.rmtree(output_dir, ignore_errors=True)
 
 
-class HashTask:
+class EnhanceTask:
+    """Auto-enhance N generated photos (photo_100.jpg, photo_101.jpg, ... always the same)."""
     def available(self):
         return None
 
-    def prepare(self, size_mb):
-        rng = random.Random(7)
-        return [rng.randbytes(BLOCK_BYTES) for _ in range(size_mb)]
+    def prepare(self, count):
+        from compute.jobs import sample_photo
+        return [sample_photo(*ENHANCE_PHOTO_SIZE, seed=100 + i) for i in range(count)]
 
-    def run(self, blocks):
-        final = hashlib.sha256()
-        for block in blocks:
-            final.update(hashlib.sha256(block).digest())
-        return final.hexdigest()
+    def run(self, photos):
+        from benchmark.correctness_check import digest_image_outputs
+        from compute.tasks import run_task
+        return digest_image_outputs([run_task("enhance", {}, photo)[0] for photo in photos])
 
 
-class MatmulTask:
+class SortTask:
+    """Sort N thousand 100-byte records (TeraSort style; the key is the first 10 bytes)."""
     def available(self):
         return None
 
-    def prepare(self, n):
-        rng = random.Random(7)
-        a = [[rng.randint(0, 9) for _ in range(n)] for _ in range(n)]
-        b = [[rng.randint(0, 9) for _ in range(n)] for _ in range(n)]
-        return a, b
+    def prepare(self, thousands):
+        from compute.jobs import RECORD_SIZE, sample_records
+        data = sample_records(thousands * 1000, seed=7)
+        return [data[i:i + RECORD_SIZE] for i in range(0, len(data), RECORD_SIZE)]
 
-    def run(self, matrices):
-        a, b = matrices
-        columns = list(zip(*b))
-        digest = hashlib.sha256()
-        for row in a:
-            product = [sum(x * y for x, y in zip(row, column)) for column in columns]
-            digest.update(repr(product).encode())
-        return digest.hexdigest()[:32]
+    def run(self, records):
+        from benchmark.correctness_check import digest_sorted_records
+        return digest_sorted_records(sorted(records))
 
 
 # --------------------------------------------------------------------------
@@ -140,10 +134,10 @@ def run_benchmark(task_names, sizes, repeats, images_dir, warmup=True):
     tasks = {}
     if "resize" in task_names:
         tasks["resize"] = ResizeTask(images_dir)
-    if "hash" in task_names:
-        tasks["hash"] = HashTask()
-    if "matmul" in task_names:
-        tasks["matmul"] = MatmulTask()
+    if "enhance" in task_names:
+        tasks["enhance"] = EnhanceTask()
+    if "sort" in task_names:
+        tasks["sort"] = SortTask()
 
     machine = "%s (%s)" % (platform.node(), platform.system())
     rows = []
@@ -213,8 +207,8 @@ def write_csv(path, fieldnames, rows):
 def main():
     parser = argparse.ArgumentParser(description="Single-laptop baseline timing for EdgeShare")
     parser.add_argument("--images-dir", default=None, help="folder of test images (needed for resize)")
-    parser.add_argument("--tasks", nargs="+", choices=["resize", "hash", "matmul"],
-                        default=["resize", "hash", "matmul"])
+    parser.add_argument("--tasks", nargs="+", choices=["resize", "enhance", "sort"],
+                        default=["resize", "enhance", "sort"])
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--out", default="results/baseline.csv")
     parser.add_argument("--quick", action="store_true", help="tiny sizes, 2 repeats (smoke test)")
@@ -222,7 +216,7 @@ def main():
     args = parser.parse_args()
 
     if "resize" in args.tasks and not args.images_dir:
-        sys.exit("error: --images-dir is required for the resize task")
+        sys.exit("error: --images-dir is required for the resize task (or use --tasks enhance sort)")
 
     sizes = QUICK_SIZES if args.quick else DEFAULT_SIZES
     repeats = 2 if args.quick else args.repeats

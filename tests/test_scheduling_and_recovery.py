@@ -22,7 +22,7 @@ def make(strategy="round_robin", workers=("W1", "W2", "W3")):
 
 
 def tasks(*ids):
-    return [{"task_id": task_id, "task_type": "hash", "params": {}, "payload": b"x"}
+    return [{"task_id": task_id, "task_type": "resize", "params": {}, "payload": b"x"}
             for task_id in ids]
 
 

@@ -12,11 +12,11 @@ Use it from the experiment runner:
     # resize: outputs were saved to a folder by the coordinator
     result = check_output_folder("resize", size=100, output_dir="out/run1")
 
-    # hash: workers returned one SHA-256 per 1 MB block (in block order)
-    result = check_digest("hash", 64, digest_hash_blocks(block_digests))
+    # enhance: the enhanced photos (PNG bytes) in photo order
+    result = check_digest("enhance", 16, digest_image_outputs(outputs))
 
-    # matmul: merged result rows (list of lists of ints, in row order)
-    result = check_digest("matmul", 200, digest_matmul_rows(rows))
+    # sort: the merged, sorted records
+    result = check_digest("sort", 200, digest_sorted_records(records))
 
     print(format_result(result))          # PASS / FAIL / NO_BASELINE
     log_value = result["status"]          # put this in a "Correct" column of results.csv
@@ -24,14 +24,15 @@ Use it from the experiment runner:
 From the command line (repo root):
 
     python -m benchmark.correctness_check --task resize --size 100 --distributed-dir out/run1
-    python -m benchmark.correctness_check --task hash --size 64 --digest <hex digest>
+    python -m benchmark.correctness_check --task sort --size 200 --digest <hex digest>
     python -m benchmark.correctness_check --compare-dirs out/baseline out/run1      # which files differ?
 
 IMPORTANT for the digest to match:
   * resize : the distributed run must process the SAME first N images (sorted by name),
              and every laptop must have the SAME Pillow version.
-  * hash   : blocks are 1 MB, generated from the same seed (see baseline_benchmark.py).
-  * matmul : same matrices (seed 7) and the same row order.
+  * enhance: the same generated photos (fixed seeds) in the same order; the digest is
+             over decoded pixels, so PNG compression differences do not matter.
+  * sort   : the same generated records (seed 7).
 """
 
 import argparse
@@ -58,22 +59,24 @@ def digest_resize_outputs(paths):
     return ip.hash_files(paths)
 
 
-def digest_hash_blocks(block_digests):
-    """Digest for the hash task, from the SHA-256 of each 1 MB block in block order.
+def digest_image_outputs(images):
+    """Digest for the enhance task: decoded pixels of every output image (PNG bytes), in order."""
+    import io
 
-    block_digests: list of 32-byte values or 64-character hex strings.
-    """
-    final = hashlib.sha256()
-    for value in block_digests:
-        final.update(bytes.fromhex(value) if isinstance(value, str) else bytes(value))
-    return final.hexdigest()
-
-
-def digest_matmul_rows(rows):
-    """Digest for the matmul task, from the result rows (lists of ints) in row order."""
+    from PIL import Image
     digest = hashlib.sha256()
-    for row in rows:
-        digest.update(repr([int(x) for x in row]).encode())
+    for data in images:
+        img = Image.open(io.BytesIO(data))
+        digest.update(("%s %dx%d;" % (img.mode, img.width, img.height)).encode())
+        digest.update(img.tobytes())
+    return digest.hexdigest()[:32]
+
+
+def digest_sorted_records(records):
+    """Digest for the sort task, from the records (bytes) in sorted order."""
+    digest = hashlib.sha256()
+    for record in records:
+        digest.update(record)
     return digest.hexdigest()[:32]
 
 
@@ -172,10 +175,10 @@ def format_result(result):
 
 def main():
     parser = argparse.ArgumentParser(description="Check distributed output against the baseline")
-    parser.add_argument("--task", choices=["resize", "hash", "matmul"])
+    parser.add_argument("--task", choices=["resize", "enhance", "sort"])
     parser.add_argument("--size", type=int, help="the same size you ran in the baseline")
     parser.add_argument("--distributed-dir", help="folder of distributed resize outputs")
-    parser.add_argument("--digest", help="distributed digest (hash / matmul tasks)")
+    parser.add_argument("--digest", help="distributed digest (enhance / sort tasks)")
     parser.add_argument("--baseline-csv", default=DEFAULT_BASELINE_CSV)
     parser.add_argument("--compare-dirs", nargs=2, metavar=("BASELINE_DIR", "DISTRIBUTED_DIR"),
                         help="list which files differ between two output folders")
@@ -196,7 +199,7 @@ def main():
         result = check_output_folder(args.task, args.size, args.distributed_dir, args.baseline_csv)
     else:
         if not args.digest:
-            parser.error("--digest is required for hash and matmul")
+            parser.error("--digest is required for enhance and sort")
         result = check_digest(args.task, args.size, args.digest, args.baseline_csv)
 
     print(format_result(result))

@@ -1,39 +1,88 @@
-"""Jobs: split one big job into independent tasks, then merge the task results (member C).
+"""Image jobs: split one big job into independent tasks, then merge the results (member C).
 
     split(job_type, **options) -> list of tasks {task_id, task_type, params, payload, name}
-    merge(job_type, tasks, results) -> (summary dict, output bytes or None)
+    merge(job_type, tasks, results) -> (summary dict, output bytes)
 
 `results` maps task_id -> result bytes. Merging the same tasks always gives the same
 summary whether the results came from the workers or from one laptop, so a job can be
-checked by running it locally and comparing (networking/job.py does that).
+checked by running it locally and comparing (networking/job.py does that). The summary's
+"checksum" is a SHA-256 of the output PIXELS, so it does not depend on PNG compression.
 
-| job          | what one task does                                  | data sent per task  |
-|--------------|-----------------------------------------------------|---------------------|
-| montecarlo   | throws N random darts, counts hits (estimates pi)   | none (just a seed)  |
-| primes       | counts primes in a number range (segmented sieve)   | none (just a range) |
-| matmul       | computes a block of rows of C = A x B               | none (seed + rows)  |
-| image_filter | blurs / finds edges in one horizontal image strip   | the strip (PNG)     |
-| wordcount    | counts words in one text chunk (MapReduce map step) | the text chunk      |
+Three kinds of job:
+
+  batch jobs  - many photos, ONE TASK PER PHOTO. Output: a ZIP of the processed photos.
+  strip jobs  - ONE BIG IMAGE cut into horizontal strips, one task per strip. The
+                strips are glued back together. Output: one PNG.
+  sort        - TeraSort: millions of 100-byte records with a 10-byte key. The coordinator
+                samples the keys and cuts the key space into ranges (one task per range),
+                each worker sorts its range, and the sorted ranges are simply joined in
+                order. Output: the sorted file (records.sorted).
+
+| job      | kind  | what one task does                                     | per-task work |
+|----------|-------|--------------------------------------------------------|---------------|
+| resize   | batch | resize one photo to fit max_side (Lanczos)             | light         |
+| enhance  | batch | denoise + contrast + colour + sharpen one photo        | heavy         |
+| blur     | strip | Gaussian blur of one strip                             | light         |
+| denoise  | strip | median-filter noise removal on one strip               | heavy         |
+| edges    | strip | edge detection on one strip                            | light         |
+| upscale  | strip | enlarge one strip 2x (Lanczos) and sharpen it          | medium        |
+| sort     | sort  | sort the records whose keys fall in one key range      | light, much data |
+
+Without your own pictures, realistic test photos are generated (fixed seed, so the same
+every time). The default sizes are chosen so the heavy jobs take tens of seconds on one
+laptop: that is the point where sharing the work between laptops pays off.
 """
+import functools
 import hashlib
 import io
-import json
 import random
 import uuid
-from collections import Counter
+import zipfile
+from pathlib import Path
 
-from compute.tasks import FILTERS
+import bisect
 
-STRIP_OVERLAP_PX = 12     # extra rows around each image strip, so filters have no seams
+from PIL import Image, ImageDraw, ImageFilter
+
+from compute.tasks import FILTERS, UPSCALE_FACTOR, strip_overlap
+
+BATCH_JOBS = ("resize", "enhance")
+STRIP_JOBS = ("blur", "denoise", "edges", "upscale")
+JOB_TYPES = BATCH_JOBS + STRIP_JOBS + ("sort",)
+
+RECORD_SIZE = 100                         # TeraSort record: 10-byte key + 90-byte value
+KEY_SIZE = 10
+
+SAMPLE_PHOTO_SIZE = (3000, 2000)          # 6 megapixels, like a phone photo
+SAMPLE_BIG_IMAGE_SIZE = (6000, 4000)      # 24 megapixels, for strip jobs
+SAMPLE_UPSCALE_SIZE = (3000, 2000)        # becomes 6000 x 4000
 
 DEFAULTS = {
-    "montecarlo": {"samples": 20_000_000, "chunks": 40},
-    "primes": {"limit": 30_000_000, "chunks": 40},
-    "matmul": {"n": 300, "chunks": 30},
-    "image_filter": {"filter": "blur", "chunks": 16},
-    "wordcount": {"chunks": 24},
+    "resize": {"photos": 16, "max_side": 1280},
+    "enhance": {"photos": 16},
+    "blur": {"radius": 20, "chunks": 16},
+    "denoise": {"size": 5, "chunks": 24},
+    "edges": {"chunks": 16},
+    "upscale": {"chunks": 16},
+    "sort": {"records": 1_000_000, "chunks": 24},      # 100 MB of records
 }
-JOB_TYPES = tuple(DEFAULTS)
+
+DESCRIPTIONS = {
+    "resize": "Resize a batch of photos",
+    "enhance": "Auto-enhance a batch of photos",
+    "blur": "Blur one big image",
+    "denoise": "Remove noise from one big image",
+    "edges": "Find edges in one big image",
+    "upscale": "Upscale one image 2x",
+    "sort": "Sort 1 million records",
+}
+
+
+def output_ext(job_type):
+    """File type of a job's output: a ZIP of photos, one PNG, or the sorted records."""
+    if job_type == "sort":
+        return "sorted"
+    return "zip" if job_type in BATCH_JOBS else "png"
 
 
 def _ids(prefix, count):
@@ -47,137 +96,199 @@ def _ranges(total, chunks):
     return [(edges[i], edges[i + 1]) for i in range(chunks) if edges[i] < edges[i + 1]]
 
 
-def sample_image(width=2400, height=1600, seed=7):
-    """A colourful test image, for demos without your own photos."""
-    from PIL import Image, ImageDraw
+# ------------------------------------------------------------ test pictures
+
+@functools.lru_cache(maxsize=4)
+def _sample_pixels(width, height, seed):
+    """A photo-like picture: sky gradient, coloured shapes, soft focus and sensor noise."""
     rnd = random.Random(seed)
-    img = Image.new("RGB", (width, height), (12, 14, 20))
+    top = tuple(rnd.randrange(60, 200) for _ in range(3))
+    bottom = tuple(rnd.randrange(10, 90) for _ in range(3))
+    gradient = Image.linear_gradient("L").resize((width, height))
+    img = Image.composite(Image.new("RGB", (width, height), bottom),
+                          Image.new("RGB", (width, height), top), gradient)
     draw = ImageDraw.Draw(img)
-    for _ in range(260):
-        x, y, r = rnd.randrange(width), rnd.randrange(height), rnd.randrange(10, 160)
-        colour = tuple(rnd.randrange(40, 256) for _ in range(3))
-        (draw.ellipse if rnd.random() < 0.5 else draw.rectangle)((x - r, y - r, x + r, y + r), fill=colour)
+    for _ in range(max(40, width * height // 60000)):
+        x, y = rnd.randrange(width), rnd.randrange(height)
+        r = rnd.randrange(width // 80 + 4, width // 10 + 8)
+        colour = tuple(rnd.randrange(30, 256) for _ in range(3))
+        (draw.ellipse if rnd.random() < 0.6 else draw.rectangle)((x - r, y - r, x + r, y + r), fill=colour)
+    img = img.filter(ImageFilter.GaussianBlur(2))
+    noise = Image.frombytes("RGB", (width, height), rnd.randbytes(width * height * 3))
+    return Image.blend(img, noise, 0.12).tobytes()
+
+
+def sample_photo(width=SAMPLE_PHOTO_SIZE[0], height=SAMPLE_PHOTO_SIZE[1], seed=7, fmt="JPEG"):
+    """A generated test photo as JPEG (like a camera file) or PNG bytes."""
+    img = Image.frombytes("RGB", (width, height), _sample_pixels(width, height, seed))
     out = io.BytesIO()
-    img.save(out, format="PNG")
+    if fmt == "JPEG":
+        img.save(out, format="JPEG", quality=92)
+    else:
+        img.save(out, format="PNG", compress_level=1)
     return out.getvalue()
 
 
-def sample_text(words=1_500_000, seed=3):
-    """Random English-like text (Zipf-distributed words), for word-count demos."""
-    vocab = ("the of and to a in is it you that he was for on are with as i his they be at one "
-             "have this from or had by hot word but what some we can out other were all there when "
-             "up use your how said an each she which do their time if will way about many then them "
-             "write would like so these her long make thing see him two has look more day could go "
-             "come did number sound no most people my over know water than call first who may down "
-             "side been now find edge network laptop worker task coordinator cloud data compute").split()
-    rnd = random.Random(seed)
-    weights = [1 / (rank + 1) for rank in range(len(vocab))]
-    picked = rnd.choices(vocab, weights, k=words)
-    lines = [" ".join(picked[i:i + 12]) for i in range(0, len(picked), 12)]
-    return ("\n".join(lines) + "\n").encode()
+def sample_image(width=SAMPLE_BIG_IMAGE_SIZE[0], height=SAMPLE_BIG_IMAGE_SIZE[1], seed=7):
+    """A big generated test image (PNG bytes), for strip jobs without your own picture."""
+    return sample_photo(width, height, seed, fmt="PNG")
 
+
+def sample_photos(count, width=SAMPLE_PHOTO_SIZE[0], height=SAMPLE_PHOTO_SIZE[1]):
+    """[(name, JPEG bytes)] of `count` different generated photos."""
+    return [("photo_%03d.jpg" % i, sample_photo(width, height, seed=100 + i)) for i in range(count)]
+
+
+def sample_records(count, seed=11):
+    """`count` random TeraSort records (RECORD_SIZE bytes each) as one bytes object."""
+    return random.Random(seed).randbytes(count * RECORD_SIZE)
+
+
+def load_photos(path):
+    """[(name, bytes)] from one image file or every image in a folder (sorted by name)."""
+    from networking.submit import find_images
+    return [(p.name, p.read_bytes()) for p in find_images(path)]
+
+
+# ------------------------------------------------------------------- split
 
 def split(job_type, **options):
+    """Cut a job into tasks.
+
+    batch jobs : photos=[(name, bytes)] (default: generated), or photos=<count> generated;
+                 resize also takes max_side.
+    strip jobs : image=<bytes> (default: generated), chunks=<number of strips>;
+                 blur takes radius, denoise takes size (odd, 3..9).
+    """
     if job_type not in DEFAULTS:
         raise ValueError("unknown job type: %s (choose from %s)" % (job_type, ", ".join(JOB_TYPES)))
     opts = dict(DEFAULTS[job_type], **{k: v for k, v in options.items() if v is not None})
-    chunks = int(opts["chunks"])
 
-    if job_type == "montecarlo":
-        parts = _ranges(int(opts["samples"]), chunks)
-        ids = _ids("mc", len(parts))
-        return [{"task_id": ids[i], "task_type": "montecarlo", "payload": b"", "name": ids[i],
-                 "params": {"seed": 1000 + i, "samples": hi - lo}} for i, (lo, hi) in enumerate(parts)]
+    if job_type in BATCH_JOBS:
+        photos = opts["photos"]
+        if isinstance(photos, int):
+            photos = sample_photos(photos)
+        if not photos:
+            raise ValueError("no photos to process")
+        ids = _ids(job_type[:2], len(photos))
+        params = {"max_side": int(opts["max_side"])} if job_type == "resize" else {}
+        return [{"task_id": ids[i], "task_type": job_type, "payload": data, "name": name,
+                 "params": dict(params)} for i, (name, data) in enumerate(photos)]
 
-    if job_type == "primes":
-        parts = _ranges(int(opts["limit"]), chunks)
-        ids = _ids("pr", len(parts))
-        return [{"task_id": ids[i], "task_type": "primes", "payload": b"", "name": ids[i],
-                 "params": {"start": lo, "end": hi}} for i, (lo, hi) in enumerate(parts)]
+    if job_type == "sort":
+        return _split_sort(opts)
 
-    if job_type == "matmul":
-        n = int(opts["n"])
-        parts = _ranges(n, chunks)
-        ids = _ids("mm", len(parts))
-        return [{"task_id": ids[i], "task_type": "matmul_rows", "payload": b"", "name": ids[i],
-                 "params": {"n": n, "seed": int(opts.get("seed", 0)), "row_start": lo, "row_end": hi}}
-                for i, (lo, hi) in enumerate(parts)]
+    # strip jobs
+    if job_type == "denoise" and int(opts["size"]) not in (3, 5, 7, 9):
+        raise ValueError("denoise size must be 3, 5, 7 or 9")
+    data = opts.get("image")
+    if data is None:
+        data = sample_image(*(SAMPLE_UPSCALE_SIZE if job_type == "upscale" else SAMPLE_BIG_IMAGE_SIZE))
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    width, height = img.size
 
-    if job_type == "image_filter":
-        from PIL import Image
-        if opts["filter"] not in FILTERS:
-            raise ValueError("filter must be one of: " + ", ".join(FILTERS))
-        data = opts.get("image") or sample_image()
-        img = Image.open(io.BytesIO(data)).convert("RGB")
-        width, height = img.size
-        parts = _ranges(height, chunks)
-        ids = _ids("fx", len(parts))
-        tasks = []
-        for i, (top, bottom) in enumerate(parts):
-            y0, y1 = max(0, top - STRIP_OVERLAP_PX), min(height, bottom + STRIP_OVERLAP_PX)
-            out = io.BytesIO()
-            img.crop((0, y0, width, y1)).save(out, format="PNG")
-            tasks.append({"task_id": ids[i], "task_type": "image_filter", "payload": out.getvalue(),
-                          "name": ids[i], "params": {"filter": opts["filter"], "width": width,
-                          "height": height, "top": top, "bottom": bottom, "y0": y0}})
-        return tasks
+    if job_type == "upscale":
+        task_type, kind, extra = "upscale", "upscale", {"factor": UPSCALE_FACTOR}
+    else:
+        task_type, kind = "filter", job_type
+        extra = {"filter": job_type}
+        if job_type == "blur":
+            extra["radius"] = float(opts["radius"])
+        if job_type == "denoise":
+            extra["size"] = int(opts["size"])
+    overlap = strip_overlap(kind, extra.get("radius", 0), extra.get("size", 0))
 
-    if job_type == "wordcount":
-        text = opts.get("text") or sample_text()
-        lines = text.splitlines(keepends=True)
-        parts = _ranges(len(lines), chunks)
-        ids = _ids("wc", len(parts))
-        return [{"task_id": ids[i], "task_type": "wordcount", "payload": b"".join(lines[lo:hi]),
-                 "name": ids[i], "params": {}} for i, (lo, hi) in enumerate(parts)]
+    parts = _ranges(height, int(opts["chunks"]))
+    ids = _ids(job_type[:2], len(parts))
+    tasks = []
+    for i, (top, bottom) in enumerate(parts):
+        y0, y1 = max(0, top - overlap), min(height, bottom + overlap)
+        out = io.BytesIO()
+        img.crop((0, y0, width, y1)).save(out, format="PNG", compress_level=1)
+        tasks.append({"task_id": ids[i], "task_type": task_type, "payload": out.getvalue(),
+                      "name": "%s strip %d/%d" % (job_type, i + 1, len(parts)),
+                      "params": dict(extra, width=width, height=height, top=top, bottom=bottom, y0=y0)})
+    return tasks
 
-    raise ValueError("unknown job type: %s (choose from %s)" % (job_type, ", ".join(JOB_TYPES)))
+
+def _split_sort(opts):
+    """Range-partition the records (sample sort): every key in task i is smaller than every
+    key in task i+1, so the sorted tasks only need to be joined, not merged."""
+    data = opts.get("data")
+    if data is None:
+        data = sample_records(int(opts["records"]))
+    if len(data) % RECORD_SIZE:
+        raise ValueError("sort data must be whole %d-byte records" % RECORD_SIZE)
+    count = len(data) // RECORD_SIZE
+    if count == 0:
+        raise ValueError("no records to sort")
+    chunks = max(1, min(int(opts["chunks"]), count))
+    # pick chunks-1 splitter keys from a sample of the data
+    rnd = random.Random(1)
+    sample = sorted(data[i * RECORD_SIZE:i * RECORD_SIZE + KEY_SIZE]
+                    for i in (rnd.randrange(count) for _ in range(min(count, 100 * chunks))))
+    splitters = [sample[len(sample) * k // chunks] for k in range(1, chunks)]
+    buckets = [[] for _ in range(chunks)]
+    for i in range(0, len(data), RECORD_SIZE):
+        buckets[bisect.bisect_right(splitters, data[i:i + KEY_SIZE])].append(data[i:i + RECORD_SIZE])
+    ids = _ids("so", chunks)
+    return [{"task_id": ids[i], "task_type": "sort", "payload": b"".join(bucket),
+             "name": "sort range %d/%d" % (i + 1, chunks), "params": {"record_size": RECORD_SIZE}}
+            for i, bucket in enumerate(buckets)]
+
+
+# ------------------------------------------------------------------- merge
+
+def _pixels_digest(images):
+    digest = hashlib.sha256()
+    for img in images:
+        digest.update(("%s %dx%d;" % (img.mode, img.width, img.height)).encode())
+        digest.update(img.tobytes())
+    return digest.hexdigest()[:16]
 
 
 def merge(job_type, tasks, results):
-    """Combine task results into one answer. Every task must have a result."""
+    """Combine task results into (summary, output bytes). Every task must have a result."""
+    if job_type not in DEFAULTS:
+        raise ValueError("unknown job type: " + job_type)
     missing = [t["task_id"] for t in tasks if t["task_id"] not in results]
     if missing:
         raise ValueError("%d task(s) have no result" % len(missing))
     parts = [results[t["task_id"]] for t in tasks]
 
-    if job_type == "montecarlo":
-        inside = sum(json.loads(p)["inside"] for p in parts)
-        samples = sum(json.loads(p)["samples"] for p in parts)
-        return {"pi_estimate": round(4 * inside / samples, 6), "samples": samples,
-                "inside": inside}, None
+    if job_type == "sort":
+        data = b"".join(parts)                     # ranges are already in key order
+        keys_in_order = all(data[i:i + KEY_SIZE] <= data[i + RECORD_SIZE:i + RECORD_SIZE + KEY_SIZE]
+                            for i in range(0, len(data) - RECORD_SIZE, RECORD_SIZE))
+        return {"records": len(data) // RECORD_SIZE, "megabytes": round(len(data) / 1e6, 1),
+                "sorted": keys_in_order,
+                "checksum": hashlib.sha256(data).hexdigest()[:16]}, data
 
-    if job_type == "primes":
-        found = [json.loads(p) for p in parts]
-        largest = max((f["largest"] for f in found if f["largest"] is not None), default=None)
-        return {"primes_below": tasks[-1]["params"]["end"],
-                "count": sum(f["count"] for f in found), "largest": largest}, None
-
-    if job_type == "matmul":
-        rows = [row for p in parts for row in json.loads(p)]
-        digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
-        return {"n": len(rows), "checksum": digest[:16],
-                "trace": round(sum(rows[i][i] for i in range(len(rows))), 6)}, None
-
-    if job_type == "image_filter":
-        from PIL import Image
-        first = tasks[0]["params"]
-        canvas = Image.new("RGB", (first["width"], first["height"]))
-        for task, part in zip(tasks, parts):
-            p = task["params"]
-            strip = Image.open(io.BytesIO(part))
-            canvas.paste(strip.crop((0, p["top"] - p["y0"], p["width"], p["bottom"] - p["y0"])),
-                         (0, p["top"]))
+    if job_type in BATCH_JOBS:
+        images = [Image.open(io.BytesIO(p)) for p in parts]
         out = io.BytesIO()
-        canvas.save(out, format="PNG")
-        data = out.getvalue()
-        return {"filter": first["filter"], "size": "%dx%d" % (first["width"], first["height"]),
-                "checksum": hashlib.sha256(canvas.tobytes()).hexdigest()[:16]}, data
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+            for task, part in zip(tasks, parts):
+                archive.writestr("%s_%s.png" % (Path(task["name"]).stem, job_type), part)
+        megapixels = sum(img.width * img.height for img in images) / 1e6
+        return {"photos": len(images), "megapixels": round(megapixels, 1),
+                "checksum": _pixels_digest(images)}, out.getvalue()
 
-    if job_type == "wordcount":
-        total = Counter()
-        for p in parts:
-            total.update(json.loads(p))
-        return {"words": sum(total.values()), "distinct": len(total),
-                "top": total.most_common(10)}, None
+    first = tasks[0]["params"]
+    scale = first.get("factor", 1) if job_type == "upscale" else 1
+    canvas = Image.new("RGB", (first["width"] * scale, first["height"] * scale))
+    for task, part in zip(tasks, parts):
+        canvas.paste(Image.open(io.BytesIO(part)).convert("RGB"), (0, task["params"]["top"] * scale))
+    out = io.BytesIO()
+    canvas.save(out, format="PNG", compress_level=1)
+    answer = {"size": "%dx%d" % canvas.size, "strips": len(tasks), "checksum": _pixels_digest([canvas])}
+    if job_type == "blur":
+        answer["radius"] = first["radius"]
+    if job_type == "denoise":
+        answer["filter_size"] = first["size"]
+    if job_type == "upscale":
+        answer["from"] = "%dx%d" % (first["width"], first["height"])
+    return answer, out.getvalue()
 
-    raise ValueError("unknown job type: " + job_type)
+
+assert set(FILTERS) <= set(STRIP_JOBS)

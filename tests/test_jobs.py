@@ -1,11 +1,12 @@
-"""New job types: split -> run each task -> merge gives the right answer."""
+"""Jobs: split -> run each task -> merge gives exactly the same answer as doing it in one go."""
 import io
+import zipfile
 
 import pytest
 from PIL import Image, ImageFilter
 
 from compute import jobs
-from compute.tasks import run_task
+from compute.tasks import apply_filter, run_task, upscale_image
 from networking.job import run_local
 
 
@@ -15,44 +16,100 @@ def run(job_type, **options):
     return tasks, jobs.merge(job_type, tasks, results)
 
 
-def test_primes_matches_known_count():
-    _, (answer, _) = run("primes", limit=1_000_000, chunks=7)
-    assert answer["count"] == 78498 and answer["largest"] == 999983
+def small_image(width=320, height=241):
+    return jobs.sample_photo(width, height, seed=5, fmt="PNG")
 
 
-def test_montecarlo_estimates_pi():
-    _, (answer, _) = run("montecarlo", samples=400_000, chunks=8)
-    assert abs(answer["pi_estimate"] - 3.14159) < 0.02 and answer["samples"] == 400_000
+@pytest.mark.parametrize("job_type,options,whole", [
+    ("blur", {"radius": 6}, lambda img: apply_filter(img, "blur", radius=6)),
+    ("blur", {"radius": 25}, lambda img: apply_filter(img, "blur", radius=25)),
+    ("denoise", {"size": 5}, lambda img: apply_filter(img, "denoise", size=5)),
+    ("edges", {}, lambda img: apply_filter(img, "edges")),
+    ("upscale", {}, upscale_image),
+])
+def test_strip_jobs_have_no_seams(job_type, options, whole):
+    """Strips with overlap, glued back together = the filter applied to the whole image."""
+    image = small_image()
+    _, (answer, output) = run(job_type, image=image, chunks=7, **options)
+    expected = whole(Image.open(io.BytesIO(image)).convert("RGB"))
+    assert Image.open(io.BytesIO(output)).convert("RGB").tobytes() == expected.tobytes()
+    assert answer["size"] == "%dx%d" % expected.size and answer["strips"] == 7
 
 
-def test_matmul_rows_equal_whole_product():
-    _, (split_answer, _) = run("matmul", n=40, chunks=7)
-    _, (whole_answer, _) = run("matmul", n=40, chunks=1)
-    assert split_answer == whole_answer and split_answer["n"] == 40
+def test_blur_is_a_real_gaussian_blur():
+    image = small_image()
+    _, (_, output) = run("blur", image=image, radius=4, chunks=3)
+    expected = Image.open(io.BytesIO(image)).convert("RGB").filter(ImageFilter.GaussianBlur(4))
+    assert Image.open(io.BytesIO(output)).tobytes() == expected.tobytes()
 
 
-def test_image_filter_strips_have_no_seams():
-    image = jobs.sample_image(400, 300)
-    _, (answer, output) = run("image_filter", image=image, filter="blur", chunks=6)
-    whole = Image.open(io.BytesIO(image)).convert("RGB").filter(ImageFilter.GaussianBlur(4))
-    assert Image.open(io.BytesIO(output)).tobytes() == whole.tobytes()
-    assert answer["size"] == "400x300"
+def test_upscale_doubles_the_size():
+    _, (answer, _) = run("upscale", image=small_image(200, 150), chunks=4)
+    assert answer["from"] == "200x150" and answer["size"] == "400x300"
 
 
-def test_wordcount_counts_every_word():
-    text = b"the cat\nthe hat\nA cat sat\n" * 50
-    _, (answer, _) = run("wordcount", text=text, chunks=4)
-    assert answer["words"] == 350 and dict(answer["top"])["the"] == 100
+def test_resize_batch_one_task_per_photo_and_zip_output():
+    photos = [("a.jpg", jobs.sample_photo(800, 600, seed=1)), ("b.jpg", jobs.sample_photo(600, 900, seed=2))]
+    tasks, (answer, output) = run("resize", photos=photos, max_side=300)
+    assert len(tasks) == 2 and answer["photos"] == 2
+    with zipfile.ZipFile(io.BytesIO(output)) as archive:
+        assert archive.namelist() == ["a_resize.png", "b_resize.png"]
+        sizes = [Image.open(io.BytesIO(archive.read(n))).size for n in archive.namelist()]
+    assert sizes == [(300, 225), (200, 300)]                      # aspect ratio kept
+
+
+def test_enhance_batch_matches_the_single_photo_task():
+    photos = [("p%d.jpg" % i, jobs.sample_photo(400, 300, seed=i)) for i in range(3)]
+    tasks, (answer, output) = run("enhance", photos=photos)
+    with zipfile.ZipFile(io.BytesIO(output)) as archive:
+        first = archive.read("p0_enhance.png")
+    assert first == run_task("enhance", {}, photos[0][1])[0]
+    assert answer["photos"] == 3 and len(answer["checksum"]) == 16
+
+
+def test_generated_photos_by_count():
+    tasks = jobs.split("resize", photos=3)
+    assert [t["name"] for t in tasks] == ["photo_000.jpg", "photo_001.jpg", "photo_002.jpg"]
+
+
+def test_sort_job_sorts_every_record():
+    data = jobs.sample_records(20_000)
+    tasks, (answer, output) = run("sort", data=data, chunks=6)
+    size = jobs.RECORD_SIZE
+    expected = sorted(data[i:i + size] for i in range(0, len(data), size))
+    assert output == b"".join(expected)
+    assert answer["records"] == 20_000 and answer["sorted"] is True
+    # range partitioning: every key in one task is below every key in the next task
+    for left, right in zip(tasks, tasks[1:]):
+        assert max(left["payload"][i:i + 10] for i in range(0, len(left["payload"]), size)) < \
+            min(right["payload"][i:i + 10] for i in range(0, len(right["payload"]), size))
+
+
+def test_distributed_answer_equals_one_laptop_answer():
+    """networking/job.py compares these two summaries to print 'correct: YES'."""
+    tasks = jobs.split("denoise", image=small_image(), size=3, chunks=5)
+    results, _ = run_local(tasks)
+    shuffled = dict(reversed(list(results.items())))              # results arrive in any order
+    assert jobs.merge("denoise", tasks, shuffled)[0] == jobs.merge("denoise", tasks, results)[0]
 
 
 def test_merge_refuses_missing_results():
-    tasks = jobs.split("primes", limit=1000, chunks=4)
+    tasks = jobs.split("sort", records=1000, chunks=4)
     with pytest.raises(ValueError):
-        jobs.merge("primes", tasks, {})
+        jobs.merge("sort", tasks, {})
 
 
-def test_unknown_job_and_filter_rejected():
+def test_bad_options_rejected():
     with pytest.raises(ValueError):
         jobs.split("nope")
     with pytest.raises(ValueError):
-        jobs.split("image_filter", filter="nope")
+        jobs.split("denoise", image=small_image(), size=4)
+    with pytest.raises(ValueError):
+        jobs.split("sort", data=b"not whole records")
+    with pytest.raises(ValueError):
+        run_task("primes", {}, b"")                               # old task types are gone
+
+
+def test_output_types():
+    assert jobs.output_ext("enhance") == "zip" and jobs.output_ext("blur") == "png"
+    assert jobs.output_ext("sort") == "sorted"

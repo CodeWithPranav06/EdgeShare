@@ -63,7 +63,7 @@ def manual_disconnect(worker_id):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run experiment E4 (worker failure mid-run)")
     parser.add_argument("--images-dir", default=None, help="folder of test images (resize task)")
-    parser.add_argument("--task", choices=["resize", "hash", "matmul"], default="resize")
+    parser.add_argument("--task", choices=["resize", "enhance", "sort"], default="enhance")
     parser.add_argument("--size", type=int, default=None, help="job size (default: the 'large' size)")
     parser.add_argument("--workers", type=int, default=3, help="number of workers (at least 2)")
     parser.add_argument("--kill-at", type=float, default=0.4, help="fraction of progress when the worker dies")
