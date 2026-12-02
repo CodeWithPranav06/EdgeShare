@@ -1,5 +1,5 @@
-"""Titles and dashboards follow a coordinator failover: the promoted worker becomes the
-"coordinator", the other workers stay "worker" and are sent to the new coordinator's dashboard."""
+"""Titles follow a coordinator failover: the promoted worker becomes the "coordinator" and opens
+its dashboard; the other workers stay "worker" on their worker page, now following the new one."""
 import json
 import threading
 import urllib.request
@@ -21,9 +21,10 @@ def get_json(url):
 def test_worker_role_transitions():
     role = WorkerRole("W2")
     assert role.snapshot()["role"] == "worker" and role.snapshot()["redirect_url"] is None
-    role.following("10.0.0.5", "http://10.0.0.5:8080")
+    role.following("10.0.0.5", "W1")
     snap = role.snapshot()
-    assert snap["role"] == "worker" and snap["redirect_url"] == "http://10.0.0.5:8080"
+    assert snap["role"] == "worker" and snap["redirect_url"] is None       # stays on the worker page
+    assert snap["coordinator"] == "10.0.0.5" and "W1" in snap["notice"]
     role.promoted("http://10.0.0.7:8080")
     snap = role.snapshot()
     assert snap["role"] == "coordinator" and snap["failovers"] == 2
@@ -98,12 +99,12 @@ def test_failover_promotes_first_worker_and_redirects_the_rest(fast, monkeypatch
     stop_old.set()                                   # the coordinator dies
     try:
         assert wait_for(lambda: roles["W1"].snapshot()["role"] == "coordinator"), "W1 not promoted"
-        assert wait_for(lambda: all(roles[w].snapshot()["redirect_url"] for w in ("W2", "W3")))
-        assert roles["W2"].snapshot()["role"] == "worker"       # keeps the worker title
-        assert roles["W3"].snapshot()["role"] == "worker"
-        # Everyone is sent to the same place: the new coordinator's dashboard.
-        urls = {r.snapshot()["redirect_url"] for r in roles.values()}
-        assert len(urls) == 1 and urls.pop().startswith("http://")
+        assert roles["W1"].snapshot()["redirect_url"].startswith("http://")   # W1 opens its dashboard
+        assert wait_for(lambda: all(roles[w].snapshot()["failovers"] == 1 for w in ("W2", "W3")))
+        for wid in ("W2", "W3"):                                # the rest stay workers, no redirect
+            snap = roles[wid].snapshot()
+            assert snap["role"] == "worker" and snap["redirect_url"] is None
+            assert "W1" in snap["notice"]
         assert len(taken_over) == 1
     finally:
         stop_workers.set()

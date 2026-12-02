@@ -721,6 +721,17 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         if (probing || demo || !(c.successors || []).length) return;
         probing = true;
         try {
+            // A worker runs on this very laptop? Then it shows the worker page (or, if this laptop
+            // was promoted, jumps on to the new coordinator dashboard). Other laptops go straight to
+            // the new coordinator.
+            const wctl = new AbortController(), wtimer = setTimeout(() => wctl.abort(), 1500);
+            try {
+                await fetch('http://127.0.0.1:8081/api/role', { mode: 'no-cors', cache: 'no-store', signal: wctl.signal });
+                clearTimeout(wtimer);
+                toast('Coordinator lost. Opening this laptop\'s worker page…', true);
+                setTimeout(() => { window.location.href = 'http://127.0.0.1:8081/'; }, 800);
+                return;
+            } catch (err) { clearTimeout(wtimer); }
             for (const s of c.successors) {
                 if (!s.host) continue;
                 const url = 'http://' + s.host + ':' + (c.web_port || 8080);
