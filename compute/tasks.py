@@ -1,194 +1,167 @@
-"""Task functions run by workers (member C).
+"""Task functions run by workers (member C): image processing and sorting.
 
 Interface: run_task(task_type, params, payload) -> (result_bytes, processing_seconds)
-"""
-import hashlib
-import io
-import json
-import math
-import random
-import re
-import time
-from collections import Counter
 
+| task_type | payload            | what the worker does                                   | cost  |
+|-----------|--------------------|--------------------------------------------------------|-------|
+| resize    | one photo          | resize to width x height, or to fit max_side           | light |
+| enhance   | one photo          | denoise + auto-contrast + colour + sharpen (photo edit) | heavy |
+| filter    | one strip of image | blur / denoise / Sobel edges on a horizontal strip          | light (blur, edges) to heavy (denoise) |
+| upscale   | one strip of image | enlarge 2x (Lanczos) and sharpen                       | medium |
+| sort      | one key range of records | sort 100-byte records by their 10-byte key       | light, lots of data |
+
+Image results are PNG images (lossless), so a job's answer can be checked pixel for pixel
+against the same job run on one laptop.
+
+"Strip" tasks get a strip of a big image with a few extra rows above and below it
+(the overlap). A filter needs neighbouring pixels, so without the overlap every strip
+border would show a seam. The worker processes the strip with its overlap and cuts the
+overlap off again, so the glued result is identical to filtering the whole image at once.
+"""
+import io
+import time
+
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
+
+PNG_LEVEL = 1             # fast PNG compression: lossless, quick to encode on the worker
+
+FILTERS = ("blur", "denoise", "edges")
+UPSCALE_FACTOR = 2
+EDGE_SMOOTH = 2           # blur radius applied before edge detection
+
+
+def _open_rgb(payload):
+    img = Image.open(io.BytesIO(payload))
+    img = ImageOps.exif_transpose(img)            # phone photos: rotate upright
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        flat = Image.new("RGB", img.size, (255, 255, 255))
+        flat.paste(img, mask=img.split()[-1])
+        return flat
+    return img.convert("RGB")
+
+
+def _png(img):
+    out = io.BytesIO()
+    img.save(out, format="PNG", compress_level=PNG_LEVEL)
+    return out.getvalue()
+
+
+def strip_overlap(kind, radius=0, size=0):
+    """Rows of context a strip needs on each side so the strips glue together without seams."""
+    if kind == "blur":
+        return 3 * int(radius) + 8               # Pillow's Gaussian blur = 3 box blurs
+    if kind == "denoise":
+        return int(size) // 2 + 2
+    if kind == "edges":
+        return 3 * EDGE_SMOOTH + 10                  # smoothing blur + 3x3 edge kernel
+    if kind == "upscale":
+        return 8                                 # Lanczos window (3 px) + sharpen radius
+    raise ValueError("unknown filter: %s" % kind)
+
+
+def _cut(img, params, scale=1):
+    """Remove the overlap rows again: keep rows [top, bottom) of the full image."""
+    keep_from = (params["top"] - params["y0"]) * scale
+    keep_to = (params["bottom"] - params["y0"]) * scale
+    return img.crop((0, keep_from, img.width, keep_to))
+
+
+# --------------------------------------------------------------------- tasks
 
 def _resize(params, payload):
-    from PIL import Image
+    """Resize one photo. width/height = exact size; max_side = fit inside, keep aspect."""
     img = Image.open(io.BytesIO(payload))
+    if "max_side" in params:
+        img = _open_rgb(payload)
+        scale = params["max_side"] / max(img.size)
+        if scale < 1:
+            size = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))
+            img = img.resize(size, Image.LANCZOS)
+        return _png(img)
     img = img.resize((params["width"], params["height"]))
     out = io.BytesIO()
     img.save(out, format="PNG")
     return out.getvalue()
 
 
-def _hash(params, payload):
-    return hashlib.sha256(payload).hexdigest().encode()
+def _enhance(params, payload):
+    """Automatic photo touch-up: remove noise, stretch contrast, boost colour, sharpen.
+    The median-filter denoise makes this the heaviest task per photo."""
+    img = _open_rgb(payload)
+    img = img.filter(ImageFilter.MedianFilter(params.get("denoise", 3)))
+    img = ImageOps.autocontrast(img, cutoff=1)
+    img = ImageEnhance.Color(img).enhance(params.get("colour", 1.25))
+    img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=3))
+    return _png(img)
 
 
-def _matmul(params, payload):
-    """Multiply two n x n random matrices (pure Python, deliberately CPU heavy)."""
-    n, rnd = params["n"], random.Random(params.get("seed", 0))
-    a = [[rnd.random() for _ in range(n)] for _ in range(n)]
-    b = [[rnd.random() for _ in range(n)] for _ in range(n)]
-    c = [[sum(a[i][k] * b[k][j] for k in range(n)) for j in range(n)] for i in range(n)]
-    return hashlib.sha256(repr(c).encode()).hexdigest().encode()
+def apply_filter(img, kind, radius=12, size=5):
+    """The filter itself, on a whole image or a strip (the job's local check uses it too)."""
+    if kind == "blur":
+        return img.filter(ImageFilter.GaussianBlur(radius))
+    if kind == "denoise":
+        return img.filter(ImageFilter.MedianFilter(size))
+    if kind == "edges":
+        return sobel_edges(img)
+    raise ValueError("unknown filter: %s (choose from %s)" % (kind, ", ".join(FILTERS)))
 
 
-def _montecarlo(params, payload):
-    """Throw `samples` random darts at a unit square; count those inside the circle.
-    pi ~= 4 * inside / samples. Pure CPU, almost no data: ideal for distribution."""
-    rnd, n = random.Random(params["seed"]), params["samples"]
-    inside = 0
-    for _ in range(n):
-        x, y = rnd.random(), rnd.random()
-        if x * x + y * y <= 1.0:
-            inside += 1
-    return json.dumps({"inside": inside, "samples": n}).encode()
+def sobel_edges(img, smooth=EDGE_SMOOTH, threshold=14, gain=8):
+    """Sobel edge detection: smooth away sensor noise, measure how fast brightness changes
+    left-right (gx) and up-down (gy), keep the strong changes as white lines on black."""
+    grey = img.convert("L").filter(ImageFilter.GaussianBlur(smooth))
+    gx = grey.filter(ImageFilter.Kernel((3, 3), [-1, 0, 1, -2, 0, 2, -1, 0, 1], scale=1, offset=128))
+    gy = grey.filter(ImageFilter.Kernel((3, 3), [-1, -2, -1, 0, 0, 0, 1, 2, 1], scale=1, offset=128))
+    middle = Image.new("L", grey.size, 128)
+    strength = ImageChops.add(ImageChops.difference(gx, middle), ImageChops.difference(gy, middle))
+    return strength.point(lambda v: 0 if v < threshold else min(255, (v - threshold) * gain)).convert("RGB")
 
 
-def _primes(params, payload):
-    """Count primes in [start, end) with a segmented sieve; also report the largest."""
-    start, end = max(2, params["start"]), params["end"]
-    if end <= start:
-        return json.dumps({"count": 0, "largest": None}).encode()
-    root = math.isqrt(end - 1)
-    base = bytearray([1]) * (root + 1)
-    base[0:2] = b"\0\0"
-    for i in range(2, math.isqrt(root) + 1):
-        if base[i]:
-            base[i * i::i] = bytearray(len(base[i * i::i]))
-    segment = bytearray([1]) * (end - start)
-    for p in (i for i in range(2, root + 1) if base[i]):
-        first = max(p * p, (start + p - 1) // p * p)
-        segment[first - start::p] = bytearray(len(segment[first - start::p]))
-    count = sum(segment)
-    largest = next((start + i for i in range(len(segment) - 1, -1, -1) if segment[i]), None)
-    return json.dumps({"count": count, "largest": largest}).encode()
+def _filter(params, payload):
+    """Filter one strip of a big image (with overlap) and return just the strip's own rows."""
+    img = _open_rgb(payload)
+    img = apply_filter(img, params["filter"], params.get("radius", 12), params.get("size", 5))
+    return _png(_cut(img, params))
 
 
-def _matrices(n, seed):
-    rnd = random.Random(seed)
-    a = [[rnd.random() for _ in range(n)] for _ in range(n)]
-    b = [[rnd.random() for _ in range(n)] for _ in range(n)]
-    return a, b
+def upscale_image(img, factor=UPSCALE_FACTOR):
+    big = img.resize((img.width * factor, img.height * factor), Image.LANCZOS)
+    return big.filter(ImageFilter.UnsharpMask(radius=2, percent=80, threshold=2))
 
 
-def _matmul_rows(params, payload):
-    """Rows [row_start, row_end) of C = A x B. A and B are rebuilt from the seed on the
-    worker, so only the row numbers travel over the network."""
-    n, r0, r1 = params["n"], params["row_start"], params["row_end"]
-    a, b = _matrices(n, params.get("seed", 0))
-    columns = list(zip(*b))
-    rows = [[sum(x * y for x, y in zip(a[i], col)) for col in columns] for i in range(r0, r1)]
-    return json.dumps(rows).encode()
+def _upscale(params, payload):
+    """Enlarge one strip (with overlap) and return just the strip's own rows, enlarged."""
+    img = _open_rgb(payload)
+    factor = params.get("factor", UPSCALE_FACTOR)
+    return _png(_cut(upscale_image(img, factor), params, scale=factor))
 
 
-FILTERS = ("blur", "edges", "sharpen", "emboss")
+def _sort(params, payload):
+    """Sort one bucket of fixed-size records (TeraSort style: the key is at the front of
+    each record, so sorting whole records sorts by key, and ties are broken the same way
+    on every laptop)."""
+    size = params.get("record_size", 100)
+    if len(payload) % size:
+        raise ValueError("payload is not a whole number of %d-byte records" % size)
+    records = [payload[i:i + size] for i in range(0, len(payload), size)]
+    records.sort()
+    return b"".join(records)
 
 
-def _image_filter(params, payload):
-    """Apply a filter to one strip of an image; the job glues the strips back together."""
-    from PIL import Image, ImageFilter
-    kinds = {"blur": ImageFilter.GaussianBlur(4), "edges": ImageFilter.FIND_EDGES,
-             "sharpen": ImageFilter.SHARPEN, "emboss": ImageFilter.EMBOSS}
-    img = Image.open(io.BytesIO(payload)).convert("RGB")
-    if params["filter"] == "edges":
-        img = img.convert("L").filter(kinds["edges"]).convert("RGB")
-    else:
-        img = img.filter(kinds[params["filter"]])
-    out = io.BytesIO()
-    img.save(out, format="PNG")
-    return out.getvalue()
-
-
-def _wordcount(params, payload):
-    """Map step of a MapReduce word count: word frequencies of one text chunk."""
-    words = re.findall(r"[a-z']+", payload.decode("utf-8", "replace").lower())
-    return json.dumps(Counter(words)).encode()
-
-
-TASKS = {"resize": _resize, "hash": _hash, "matmul": _matmul,
-         "montecarlo": lambda p, d: run_stepped("montecarlo", p, d),
-         "primes": lambda p, d: run_stepped("primes", p, d),
-         "matmul_rows": lambda p, d: run_stepped("matmul_rows", p, d),
-         "image_filter": _image_filter,
-         "wordcount": lambda p, d: run_stepped("wordcount", p, d)}
+TASKS = {"resize": _resize, "enhance": _enhance, "filter": _filter, "upscale": _upscale,
+         "sort": _sort}
 
 
 # ------------------------------------------------------------- checkpoints
-# Long tasks run in CHECKPOINT_STEPS fixed steps. After each step the worker sends its
-# progress (a "checkpoint") to the coordinator. If the worker dies, the next worker
-# gets the task WITH the checkpoint and continues from that step: only the leftover
-# part is computed again. The steps are fixed, so the answer is identical whether the
-# task ran in one go, or was interrupted and resumed on another laptop.
-CHECKPOINT_STEPS = 20
-
-
-def _bounds(total, k, steps):
-    return total * k // steps, total * (k + 1) // steps
-
-
-def _plan_montecarlo(params, payload):
-    n = params["samples"]
-
-    def step(k, acc):
-        lo, hi = _bounds(n, k, CHECKPOINT_STEPS)
-        rnd = random.Random("%s-%d" % (params["seed"], k))   # each step has its own stream
-        inside = 0
-        for _ in range(hi - lo):
-            x, y = rnd.random(), rnd.random()
-            if x * x + y * y <= 1.0:
-                inside += 1
-        return {"inside": acc["inside"] + inside}
-
-    return CHECKPOINT_STEPS, {"inside": 0}, step, \
-        lambda acc: json.dumps({"inside": acc["inside"], "samples": n}).encode()
-
-
-def _plan_primes(params, payload):
-    start, end = params["start"], params["end"]
-
-    def step(k, acc):
-        lo, hi = _bounds(end - start, k, CHECKPOINT_STEPS)
-        part = json.loads(_primes({"start": start + lo, "end": start + hi}, b""))
-        largest = part["largest"] if part["largest"] is not None else acc["largest"]
-        return {"count": acc["count"] + part["count"], "largest": largest}
-
-    return CHECKPOINT_STEPS, {"count": 0, "largest": None}, step, lambda acc: json.dumps(acc).encode()
-
-
-def _plan_matmul_rows(params, payload):
-    n, r0, r1 = params["n"], params["row_start"], params["row_end"]
-    steps = max(1, min(CHECKPOINT_STEPS, r1 - r0))
-    cache = {}
-
-    def step(k, acc):
-        if "ab" not in cache:                     # rebuilt once per worker, not per step
-            a, b = _matrices(n, params.get("seed", 0))
-            cache["ab"] = (a, list(zip(*b)))
-        a, columns = cache["ab"]
-        lo, hi = _bounds(r1 - r0, k, steps)
-        rows = [[sum(x * y for x, y in zip(a[i], col)) for col in columns] for i in range(r0 + lo, r0 + hi)]
-        return {"rows": acc["rows"] + rows}
-
-    return steps, {"rows": []}, step, lambda acc: json.dumps(acc["rows"]).encode()
-
-
-def _plan_wordcount(params, payload):
-    lines = payload.splitlines(keepends=True)
-    steps = max(1, min(CHECKPOINT_STEPS, len(lines)))
-
-    def step(k, acc):
-        lo, hi = _bounds(len(lines), k, steps)
-        counts = Counter(acc["counts"])
-        counts.update(re.findall(r"[a-z']+", b"".join(lines[lo:hi]).decode("utf-8", "replace").lower()))
-        return {"counts": dict(counts)}
-
-    return steps, {"counts": {}}, step, lambda acc: json.dumps(acc["counts"]).encode()
-
-
-PLANS = {"montecarlo": _plan_montecarlo, "primes": _plan_primes,
-         "matmul_rows": _plan_matmul_rows, "wordcount": _plan_wordcount}
+# A long task can run in fixed steps and report progress (a "checkpoint") after each one;
+# if its worker dies, the next worker continues from the last checkpoint instead of from
+# zero. The networking side (PROGRESS messages, coordinator, dashboard) supports this.
+# The image tasks above are short (one photo or one strip), so they simply restart; a
+# future long task registers a plan here:
+#     PLANS[task_type] = lambda params, payload: (total_steps, initial_acc, step(k, acc), finish(acc))
+# `acc` must be small JSON (it travels in a message header), never image data.
+PLANS = {}
 
 
 def run_stepped(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None):
@@ -210,8 +183,10 @@ def run_task(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None
     start = time.perf_counter()
     if task_type in PLANS:
         result = run_stepped(task_type, params, payload, checkpoint, on_checkpoint)
-    else:
+    elif task_type in TASKS:
         result = TASKS[task_type](params, payload)
+    else:
+        raise ValueError("unknown task type: %s (choose from %s)" % (task_type, ", ".join(TASKS)))
     return result, time.perf_counter() - start
 
 

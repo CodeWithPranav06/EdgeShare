@@ -8,8 +8,9 @@ TaskCoordinator, so the page shows live backend state.
     GET  /api/state             coordinator.snapshot() + server info + web upload results (JSON)
     POST /api/submit?name=&size=  body = image bytes; queued through the normal SUBMIT path
     GET  /api/result/<task_id>  the resized image of a web upload
-    POST /api/job?type=montecarlo|primes|matmul|image_filter|wordcount   run a demo job
-    GET  /api/job/<job_id>.png  the output image of an image_filter job
+    POST /api/job?type=resize|enhance|blur|denoise|edges|upscale|sort   run a demo job
+    GET  /api/job/<job_id>.<ext> a job's output: .png (big-image jobs), .zip (photo
+                                batches) or .sorted (the sorted records)
 
 Uploads go through networking.submit.submit_bytes() to the coordinator's own TCP port,
 exactly like `python main.py submit`, so results are also saved in the output folder.
@@ -118,15 +119,18 @@ class WebDashboard:
             except Exception as exc:              # show the error on the page
                 summary = {"state": "failed", "errors": ["%s: %s" % (type(exc).__name__, exc)]}
             with self.lock:
-                self.jobs[job_id].update(summary, id=job_id, has_output=bool(summary.get("output")))
+                from compute.jobs import output_ext
+                self.jobs[job_id].update(summary, id=job_id, has_output=bool(summary.get("output")),
+                                         output_ext=output_ext(job_type))
 
         threading.Thread(target=work, daemon=True).start()
         return job_id
 
     def job_output(self, job_id):
+        """(output bytes, job type) of a finished job, or (None, None)."""
         with self.lock:
             job = self.jobs.get(job_id)
-            return job.get("output") if job else None
+            return (job.get("output"), job.get("job")) if job else (None, None)
 
     def result_path(self, task_id):
         with self.lock:
@@ -158,12 +162,23 @@ def make_handler(dashboard):
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
-            elif path.startswith("/api/job/") and path.endswith(".png"):
-                data = dashboard.job_output(path[len("/api/job/"):-4])
-                if not data:
+            elif path.startswith("/api/job/") and "." in path:
+                job_id, ext = path[len("/api/job/"):].rsplit(".", 1)
+                data, job_type = dashboard.job_output(job_id)
+                from compute.jobs import output_ext
+                if not data or output_ext(job_type) != ext:
                     self._json(404, {"error": "no output for that job"})
                     return
-                self._send(200, data, "image/png")
+                if ext == "png":
+                    self._send(200, data, "image/png")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip" if ext == "zip" else "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Disposition", 'attachment; filename="%s_%s.%s"'
+                                 % (job_type, "".join(c for c in job_id if c.isalnum() or c == "-"), ext))
+                self.end_headers()
+                self.wfile.write(data)
             elif path in ("/graphs", "/graphs.html"):
                 self._send(200, GRAPHS_PAGE.read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":

@@ -2,7 +2,7 @@
 
 Resource-aware distributed task processing on a local edge network (3rd sem EL project, Edge Computing theme).
 
-One **coordinator** laptop splits independent tasks (image resizing, hashing, matrix multiplication) and sends them to **worker** laptops on the same LAN. We measure when distributed execution beats a single laptop (speedup, efficiency, break-even task size), compare schedulers, and test recovery when a worker drops.
+One **coordinator** laptop splits big jobs (photo enhancement, image denoising, blurring, resizing, upscaling, sorting) into independent tasks and sends them to **worker** laptops on the same LAN. We measure when distributed execution beats a single laptop (speedup, efficiency, break-even task size), compare schedulers, and test recovery when a worker drops.
 
 ## Quick start
 
@@ -82,41 +82,55 @@ python main.py submit photo.jpg --host 192.168.1.20 --out results
 
 Each result is `output/<name>_resized.png`. The summary lists which worker resized each image.
 
-## Checkpoints: an interrupted task continues where it stopped
-
-Monte Carlo, prime counting, matrix multiplication and word count run in 20 fixed steps. Every second
-the worker sends its progress to the coordinator. If the worker dies halfway, the next worker receives
-the task **with that checkpoint** and computes only the leftover steps; the answer is identical to an
-uninterrupted run (`tests/test_checkpoints.py`). The Tasks screen shows `↻ from 50%` on a resumed task.
-Image resizing and filters are short and still restart from the beginning.
-
-## Live graphs and jobs
+## Jobs: big image and sorting work shared between laptops
 
 Scroll to the fifth screen of the dashboard, **Live Graphs** (or open `http://<coordinator-ip>:8080/#graphs`),
 for 3D charts you can drag to rotate: a ribbon per laptop over the last two minutes (CPU, RAM, battery,
 throughput, live speedup or queue), and 3D bars of the tasks each laptop finished (glow = average task time).
 
-**Run a job** (buttons on the dashboard's **Tasks** screen, or from a terminal; each job gets a card with live progress, the full result, and the single-laptop check) splits one big computation into tasks for the
-workers, merges the answers, re-runs it on one laptop to check the answer is identical, and prints the
-measured speedup:
+**Run a job** (buttons on the dashboard's **Tasks** screen, or from a terminal) splits one big job into
+tasks for the workers, merges the results, re-runs it on one laptop to check the answer is identical (pixel
+for pixel, or byte for byte for sorting), and prints the measured speedup. Each job gets a card with live
+progress, the full result, a preview or download of the output, and the single-laptop check; the output
+is also saved in `output/` when run from a terminal.
 
-| Job | What each task does | Data sent per task |
-|---|---|---|
-| `montecarlo` | throws random darts to estimate π | none (a seed) |
-| `matmul` | computes a block of rows of C = A × B | none (seed + row range) |
-| `primes` | counts primes in a number range | none (a range) |
-| `image_filter` | blurs / finds edges in one strip of an image | the strip |
-| `wordcount` | counts words in a text chunk (MapReduce) | the text |
+| Job | How it is split | One task | Heavy? | Output |
+|---|---|---|---|---|
+| `enhance` | one task per photo (16 generated 6 MP photos, or your folder) | denoise + auto-contrast + colour + sharpen one photo | **heavy** (~60 s on one laptop) | ZIP of photos |
+| `denoise` | one 24 MP image cut into 24 strips | median-filter noise removal on one strip | **heavy** (~35 s) | PNG |
+| `resize` | one task per photo | resize one photo to fit 1280 px | light | ZIP of photos |
+| `blur` | one 24 MP image cut into 16 strips | Gaussian blur (radius 20) of one strip | light | PNG |
+| `edges` | one 24 MP image cut into 16 strips | edge detection on one strip | light | PNG |
+| `upscale` | one 6 MP image cut into 16 strips | enlarge one strip 2× (Lanczos) and sharpen | medium | PNG (24 MP) |
+| `sort` | 1 million 100-byte records cut into 24 key ranges (TeraSort) | sort the records of one key range | light, 100 MB of data | sorted file |
+
+Timings are from a 2-core laptop; yours will differ. Strip jobs send each strip with a few extra rows
+above and below (the overlap), so the glued image has no seams: it is identical to filtering the whole
+image on one laptop. The sort job samples the keys and cuts the key space into ranges, so every key in
+task *i* is below every key in task *i+1*: the sorted ranges only need to be joined in order.
 
 ```bash
-python main.py job montecarlo                    # or: matmul, primes, image_filter, wordcount, all
-python main.py job image_filter --image photo.jpg --filter edges --host 192.168.1.20
-python main.py job primes --limit 200000000 --chunks 60
+python main.py job enhance                              # 16 generated photos
+python main.py job enhance --images my_photos/          # or your own photos
+python main.py job resize --images my_photos/ --max-side 1920
+python main.py job denoise --image big.jpg --size 7     # filter size 3, 5, 7 or 9
+python main.py job blur --image big.jpg --radius 30 --chunks 24
+python main.py job edges --host 192.168.1.20
+python main.py job upscale --image photo.jpg
+python main.py job sort --records 2000000
+python main.py job all                                  # every job, one after another
+python main.py job enhance --photos 40 --no-verify      # bigger, and skip the one-laptop re-run
 ```
 
-Heavy compute with little data (Monte Carlo, matrix multiply) gets faster with more laptops; light
-tasks with more data (word count, small prime ranges) can get slower because sending the work costs
-more than doing it. That break-even point is one of the project's results.
+**Which jobs get faster with more laptops?** Heavy work per byte sent (enhance, denoise) gets faster with
+every laptop you add. Light work on a lot of data (resize, blur, edges, sort) can get *slower* over Wi-Fi,
+because sending the pixels or records costs more than processing them. That break-even point is one of
+the project's results: compare the speedup column of a heavy and a light job.
+
+**Checkpoints.** If a worker dies, its unfinished task goes to another worker. Image and sort tasks are
+short (one photo, one strip or one key range), so they restart from the beginning. The checkpoint
+machinery (a long task reports progress and the next worker resumes from it, shown as `↻ from 50%`)
+is still in place for future long tasks; see `PLANS` in `compute/tasks.py` and `tests/test_checkpoints.py`.
 
 ## Demo checklist (for the mentor)
 
@@ -146,7 +160,7 @@ more than doing it. That break-even point is one of the project's results.
 | `networking/` | A | protocol, server, client, UDP discovery, batch submit |
 | `compute/` | B (scheduler, recovery), C (tasks) | tasks, schedulers, failure handling |
 | `monitoring/` | D | psutil resource reporting |
-| `benchmark/` | C (runner), D (plots) | experiments and charts (`python -m benchmark.experiment_runner --list`) |
+| `benchmark/` | C (runner), D (plots) | experiments E1-E6 on resize, enhance and sort, and charts (`python -m benchmark.experiment_runner --list`) |
 | `gui/` | D | Tkinter dashboard (`dashboard.py`), web dashboard (`web_server.py`, `web/index.html`) |
 | `tests/` | everyone | unit and smoke tests |
 | `docs/` | D | report, literature review |

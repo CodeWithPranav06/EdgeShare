@@ -5,6 +5,10 @@ experiment_runner.py - run experiments E1-E6 (5 repeats each) and fill results.c
     python -m benchmark.experiment_runner E2 --images-dir data/images     # one experiment, 5 repeats
     python -m benchmark.experiment_runner all --images-dir data/images    # every experiment
     python -m benchmark.experiment_runner E1 --quick --images-dir data/images   # tiny smoke test
+    python -m benchmark.experiment_runner E2 --tasks enhance sort          # no image folder needed
+
+Tasks: resize (your images, light), enhance (generated photos, CPU heavy), sort (generated
+records, light work but lots of data).
 
 Each run: build the job -> hand tasks to Member B's TaskCoordinator -> workers pull tasks
 with next_task() and report with complete_task() -> merge the results in order -> compare
@@ -26,7 +30,7 @@ EDIT THESE TWO THINGS TO MATCH THE TEAM
 
 import argparse
 import csv
-import hashlib
+import heapq
 import importlib
 import multiprocessing
 import os
@@ -42,15 +46,16 @@ from datetime import datetime
 from pathlib import Path
 
 from benchmark import correctness_check as cc
-from benchmark.baseline_benchmark import HashTask, MatmulTask, ResizeTask, time_once
+from benchmark.baseline_benchmark import EnhanceTask, ResizeTask, SortTask, time_once
 from benchmark.fault_injection import FaultInjector
 from compute import image_processor as ip
+from compute.tasks import run_task
 
 COORDINATOR_MODULES = ["compute.coordinator", "compute.task_coordinator"]
-CHUNK = {"resize": 5, "hash": 8, "matmul": 10}                 # items per task
-SIZES = {"resize": [50, 100, 200, 500], "hash": [64, 128, 256, 512], "matmul": [100, 200, 300, 400]}
-QUICK_SIZES = {"resize": [10, 20, 30], "hash": [16, 32, 64], "matmul": [50, 100, 150]}
-UNITS = {"resize": "images/s", "hash": "MB/s", "matmul": "rows/s"}
+CHUNK = {"resize": 5, "enhance": 1, "sort": 5000}              # items per task (sort: records)
+SIZES = {"resize": [50, 100, 200, 500], "enhance": [8, 16, 32, 64], "sort": [100, 200, 400, 800]}
+QUICK_SIZES = {"resize": [10, 20, 30], "enhance": [2, 3, 5], "sort": [10, 20, 40]}
+UNITS = {"resize": "images/s", "enhance": "photos/s", "sort": "k records/s"}
 HEARTBEAT_S = 0.25
 
 EXPERIMENT_INFO = {
@@ -118,11 +123,10 @@ def compute_chunk(task_type, payload, shared=None):
     start = time.perf_counter()
     if task_type == "resize":
         result = [ip.resize_bytes(data, ip.DEFAULT_SIZE) for data in payload]
-    elif task_type == "hash":
-        result = [hashlib.sha256(block).digest() for block in payload]
-    elif task_type == "matmul":
-        columns = list(zip(*shared))
-        result = [[sum(x * y for x, y in zip(row, column)) for column in columns] for row in payload]
+    elif task_type == "enhance":
+        result = [run_task("enhance", {}, photo)[0] for photo in payload]
+    elif task_type == "sort":
+        result = sorted(payload)
     else:
         raise ValueError("unknown task type: " + task_type)
     return result, time.perf_counter() - start
@@ -146,10 +150,7 @@ def load_payload(task):
 
 def build_tasks(task_type, workload, chunk):
     """Split the baseline workload into tasks with unique IDs (in order)."""
-    if task_type == "matmul":
-        items, shared = workload
-    else:
-        items, shared = workload, None
+    items, shared = workload, None
 
     tasks = []
     for number, start in enumerate(range(0, len(items), chunk)):
@@ -170,9 +171,10 @@ def merge_results(task_type, tasks, results, output_dir):
         saved = [ip.save_output(output_dir, ip.output_name(path, ip.DEFAULT_SIZE), data)
                  for path, data in zip(paths, flat)]
         return cc.digest_resize_outputs(saved)
-    if task_type == "hash":
-        return cc.digest_hash_blocks(flat)
-    return cc.digest_matmul_rows(flat)
+    if task_type == "enhance":
+        return cc.digest_image_outputs(flat)
+    # sort: every task returned its chunk sorted; a k-way merge gives the sorted whole
+    return cc.digest_sorted_records(heapq.merge(*(entry["result"] for entry in results)))
 
 
 # --------------------------------------------------------------------------
@@ -348,7 +350,7 @@ class Context:
                     sys.exit("error: --images-dir is required for the resize task")
                 self._task_objects[task_type] = ResizeTask(self.images_dir)
             else:
-                self._task_objects[task_type] = HashTask() if task_type == "hash" else MatmulTask()
+                self._task_objects[task_type] = EnhanceTask() if task_type == "enhance" else SortTask()
         return self._task_objects[task_type]
 
     def available_images(self):
@@ -559,7 +561,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="EdgeShare experiment runner (E1-E6)")
     parser.add_argument("experiment", nargs="?", help="E1..E6 or 'all'")
     parser.add_argument("--list", action="store_true", help="describe the experiments and exit")
-    parser.add_argument("--tasks", nargs="+", choices=["resize", "hash", "matmul"], default=["resize", "hash", "matmul"])
+    parser.add_argument("--tasks", nargs="+", choices=["resize", "enhance", "sort"], default=["resize", "enhance", "sort"])
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--workers", type=int, default=3, help="max number of workers (default 3)")
     parser.add_argument("--size", type=int, default=None, help="use this one job size instead of the defaults")
@@ -585,7 +587,7 @@ def main(argv=None):
             sys.exit("error: unknown experiment %s (use --list)" % exp_id)
 
     if "resize" in args.tasks and not args.images_dir:
-        sys.exit("error: --images-dir is required for the resize task (or use --tasks hash matmul)")
+        sys.exit("error: --images-dir is required for the resize task (or use --tasks enhance sort)")
 
     TaskCoordinator = load_task_coordinator(args.coordinator_module)
     log_run = load_log_run(args.log_run) if args.log_run and args.log_run.lower() != "none" else None

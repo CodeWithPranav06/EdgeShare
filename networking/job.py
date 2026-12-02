@@ -1,17 +1,21 @@
 """Run a whole job on the workers: split it, submit every task, merge the answers.
 
-    python main.py job montecarlo                       # estimate pi with 20 M darts
-    python main.py job primes --limit 50000000          # count primes below 50 M
-    python main.py job matmul --n 300                   # C = A x B, rows shared out
-    python main.py job image_filter --image photo.jpg --filter edges
-    python main.py job wordcount --text book.txt
+    python main.py job enhance                          # auto-enhance 16 generated photos (heavy)
+    python main.py job enhance --images my_photos/      # ... or your own folder of photos
+    python main.py job resize --images my_photos/ --max-side 1920
+    python main.py job denoise                          # remove noise from a 24 MP image (heavy)
+    python main.py job blur --image big.jpg --radius 30
+    python main.py job edges --image big.jpg
+    python main.py job upscale --image photo.jpg        # 2x larger
+    python main.py job sort --records 2000000           # TeraSort-style sort of 2 M records
     python main.py job all                              # every job, one after another
 
-Options: --host <coordinator-ip>  --port 5000  --chunks 40  --no-verify
+Options: --host <coordinator-ip>  --port 5000  --chunks N  --out output  --no-verify
 
 With verification (the default) the same tasks are also run on this laptop alone. That
 checks the distributed answer is identical, and gives the real single-laptop time, so the
-speedup printed at the end is measured, not estimated.
+speedup printed at the end is measured, not estimated. For very big jobs, --no-verify
+skips that second run.
 """
 import argparse
 import socket
@@ -87,7 +91,8 @@ def run_job(job_type, host="127.0.0.1", port=config.COORDINATOR_PORT, verify=Tru
     for r in reports.values():
         if r["ok"]:
             by_worker[r["worker_id"]] = by_worker.get(r["worker_id"], 0) + 1
-    summary = {"job": job_type, "tasks": len(tasks), "failed": len(failed),
+    summary = {"job": job_type, "id": tasks[0]["task_id"].rsplit("-", 1)[0],
+               "tasks": len(tasks), "failed": len(failed),
                "wall_s": round(wall_s, 3),
                "compute_s": round(sum(r["processing_s"] or 0 for r in reports.values()), 3),
                "by_worker": by_worker, "answer": None, "output": None,
@@ -119,38 +124,62 @@ def print_summary(s):
                  "YES" if s["correct"] else "NO"))
 
 
+def save_output(job_type, summary, out_dir):
+    """Write a job's output into out_dir. Returns the path (a folder for photo batches)."""
+    out_dir = Path(out_dir)
+    data = summary["output"]
+    ext = jobs.output_ext(job_type)
+    if ext == "zip":                              # photo batch: unpack into its own folder
+        import io
+        import zipfile
+        folder = out_dir / ("%s_%s" % (job_type, summary.get("id", "job")))
+        folder.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(folder)
+        return folder
+    path = out_dir / ("%s.%s" % ("records" if job_type == "sort" else job_type, ext))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def job_options(args):
+    """Command-line arguments -> keyword options for jobs.split()."""
+    photos = jobs.load_photos(args.images) if args.images else args.photos
+    return {"chunks": args.chunks, "photos": photos, "max_side": args.max_side,
+            "image": Path(args.image).read_bytes() if args.image else None,
+            "radius": args.radius, "size": args.size, "records": args.records,
+            "data": Path(args.data).read_bytes() if args.data else None}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run a distributed job on the EdgeShare workers.")
     parser.add_argument("job", choices=jobs.JOB_TYPES + ("all",))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=config.COORDINATOR_PORT)
-    parser.add_argument("--chunks", type=int, help="number of tasks to split into")
-    parser.add_argument("--samples", type=int, help="montecarlo: total darts")
-    parser.add_argument("--limit", type=int, help="primes: count primes below this")
-    parser.add_argument("--n", type=int, help="matmul: matrix size n x n")
-    parser.add_argument("--image", help="image_filter: image file (default: generated)")
-    parser.add_argument("--filter", choices=("blur", "edges", "sharpen", "emboss"))
-    parser.add_argument("--text", help="wordcount: text file (default: generated)")
+    parser.add_argument("--chunks", type=int, help="strip/sort jobs: number of tasks to split into")
+    parser.add_argument("--images", help="resize/enhance: a photo or a folder of photos (default: generated)")
+    parser.add_argument("--photos", type=int, help="resize/enhance: how many photos to generate (default 16)")
+    parser.add_argument("--max-side", type=int, help="resize: longest side in pixels (default 1280)")
+    parser.add_argument("--image", help="blur/denoise/edges/upscale: one image (default: generated)")
+    parser.add_argument("--radius", type=float, help="blur: blur radius in pixels (default 20)")
+    parser.add_argument("--size", type=int, choices=(3, 5, 7, 9), help="denoise: filter size (default 5)")
+    parser.add_argument("--records", type=int, help="sort: number of 100-byte records (default 1,000,000)")
+    parser.add_argument("--data", help="sort: a file of 100-byte records (default: generated)")
     parser.add_argument("--out", default=config.OUTPUT_DIR)
     parser.add_argument("--no-verify", action="store_true", help="skip the single-laptop check")
     args = parser.parse_args(argv)
 
-    options = {"chunks": args.chunks, "samples": args.samples, "limit": args.limit, "n": args.n,
-               "filter": args.filter,
-               "image": Path(args.image).read_bytes() if args.image else None,
-               "text": Path(args.text).read_bytes() if args.text else None}
+    options = job_options(args)
     ok = True
     for job_type in (jobs.JOB_TYPES if args.job == "all" else (args.job,)):
-        print("Running %s on %s:%d ..." % (job_type, args.host, args.port))
+        print("Running %s on %s:%d ... (preparing the data)" % (job_type, args.host, args.port))
         s = run_job(job_type, args.host, args.port, verify=not args.no_verify,
                     on_progress=lambda d, t: print("\r  %d/%d tasks done" % (d, t), end="", flush=True),
                     **options)
         print_summary(s)
         if s["output"]:
-            out = Path(args.out) / ("%s_%s.png" % (job_type, s["answer"]["filter"]))
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(s["output"])
-            print("  %-14s %s" % ("saved", out.resolve()))
+            print("  %-14s %s" % ("saved", save_output(job_type, s, args.out).resolve()))
         ok = ok and not s["failed"] and s.get("correct", True)
     return 0 if ok else 1
 

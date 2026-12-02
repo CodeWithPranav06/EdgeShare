@@ -1,18 +1,41 @@
-"""Checkpoints: an interrupted task continues from where it stopped, on another worker."""
+"""Checkpoints: an interrupted task continues from where it stopped, on another worker.
+
+The image and sort tasks are short and restart from zero, so these tests register a small
+stepped task of their own ("stepsum") to check the checkpoint machinery still works.
+"""
 import json
 import socket
 
 import pytest
 
-from compute.tasks import PLANS, run_stepped, run_task
+from compute import tasks as task_module
+from compute.tasks import run_stepped, run_task
 from networking.protocol import recv_msg, send_msg
 from tests.test_networking import FAST_STATUS, FakeWorker, Server, wait_for
 
+STEPS = 20
+
+
+def _plan_stepsum(params, payload):
+    """Sum of squares of [start, end) in 20 fixed steps; acc is small JSON."""
+    start, end = params["start"], params["end"]
+
+    def step(k, acc):
+        lo = start + (end - start) * k // STEPS
+        hi = start + (end - start) * (k + 1) // STEPS
+        return {"total": acc["total"] + sum(i * i for i in range(lo, hi))}
+
+    return STEPS, {"total": 0}, step, lambda acc: json.dumps(acc).encode()
+
+
+@pytest.fixture(autouse=True)
+def stepsum(monkeypatch):
+    monkeypatch.setitem(task_module.PLANS, "stepsum", _plan_stepsum)
+
+
 CASES = [
-    ("montecarlo", {"seed": 3, "samples": 200_000}, b""),
-    ("primes", {"start": 1000, "end": 400_000}, b""),
-    ("matmul_rows", {"n": 40, "row_start": 5, "row_end": 31, "seed": 1}, b""),
-    ("wordcount", {}, b"the cat\nthe hat sat\n" * 400),
+    ("stepsum", {"start": 0, "end": 50_000}, b""),
+    ("stepsum", {"start": 1000, "end": 400_000}, b""),
 ]
 
 
@@ -45,13 +68,13 @@ def test_bad_checkpoint_is_ignored():
 
 def test_worker_dies_halfway_and_the_next_worker_continues():
     params = {"start": 0, "end": 2_000_000}
-    full, _ = run_task("primes", params)
+    full, _ = run_task("stepsum", params)
     with Server(heartbeat_timeout=0.6) as server:
         # worker A: a raw connection, so we decide exactly how far it gets
         a = socket.create_connection(("127.0.0.1", server.port), timeout=5)
         send_msg(a, {"type": "REGISTER", "worker_id": "A", "status": FAST_STATUS})
         assert recv_msg(a)[0]["type"] == "ACK"
-        server.coordinator.submit_tasks([{"task_id": "p1", "task_type": "primes", "params": params,
+        server.coordinator.submit_tasks([{"task_id": "p1", "task_type": "stepsum", "params": params,
                                           "payload": b"", "name": "p1"}])
         from networking.server import wake_workers
         wake_workers(server.registry, server.coordinator, server.coordinator.lock)
@@ -62,7 +85,7 @@ def test_worker_dies_halfway_and_the_next_worker_continues():
 
         # A does half the work, reports it, then its laptop dies
         checkpoints = []
-        run_stepped("primes", params, on_checkpoint=checkpoints.append)
+        run_stepped("stepsum", params, on_checkpoint=checkpoints.append)
         send_msg(a, {"type": "PROGRESS", "task_id": "p1", "checkpoint": checkpoints[9]})
         assert wait_for(lambda: server.coordinator.checkpoint_of("p1") is not None)
         a.shutdown(socket.SHUT_RDWR)

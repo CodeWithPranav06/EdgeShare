@@ -26,7 +26,10 @@ def test_worker_registers_with_coordinator():
 
 
 def test_tasks_and_status():
-    result, secs = run_task("hash", {}, b"hello")
-    assert len(result) == 64 and secs >= 0
+    from compute.jobs import sample_photo
+    result, secs = run_task("resize", {"max_side": 64}, sample_photo(128, 96, seed=1))
+    assert result[:8] == b"\x89PNG\r\n\x1a\n" and secs >= 0
+    result, _ = run_task("sort", {"record_size": 4}, b"dddd" b"bbbb" b"cccc" b"aaaa")
+    assert result == b"aaaabbbbccccdddd"
     assert set(get_status()) == {"cpu_count", "cpu_percent", "free_ram_mb",
                                  "battery_percent", "power_plugged"}
