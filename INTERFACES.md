@@ -65,3 +65,4 @@ Agree on these before coding. To change one, tell the team first and update this
   worker in the list. When that worker takes over, it queues them again and saves their results in
   `output/recovered/`. Only if the coordinator and that worker die together are queued tasks lost.
 - Turn failover off with `python main.py worker <ip> --no-failover`.
+- Roles in the UI: the coordinator dashboard shows a `COORDINATOR` badge (`/api/state` → `coordinator.role`, `.successors`, `.web_port`; `GET /api/role` → `{role: coordinator}`). Each worker serves `config.WORKER_WEB_PORT` (8081): page titled `WORKER`, `GET /api/role` → `{role, worker_id, coordinator, connected, successors, redirect_url}`. After a failover `redirect_url` is the new coordinator's dashboard and the page navigates there (`gui/worker_web.py`). A dashboard that loses its coordinator probes the succession hosts and jumps to the first that answers.

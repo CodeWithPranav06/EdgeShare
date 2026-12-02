@@ -127,7 +127,7 @@ def become_coordinator(port, tasks=(), **kwargs):
     return local
 
 
-def open_dashboard(host, web_port=None):
+def open_dashboard(host, web_port=None, open_browser=True):
     """Open the new coordinator's web dashboard in this laptop's browser.
     host "127.0.0.1" means we are the new coordinator, so use our own LAN address.
     Never raises: a laptop without a browser just prints the address."""
@@ -136,7 +136,7 @@ def open_dashboard(host, web_port=None):
         host = local_ip()
     url = "http://%s:%d" % (host, web_port or config.WEB_PORT)
     _log(f"[failover] dashboard: {url}")
-    if not config.OPEN_DASHBOARD_ON_FAILOVER:
+    if not (config.OPEN_DASHBOARD_ON_FAILOVER and open_browser):
         return url
     try:
         import webbrowser

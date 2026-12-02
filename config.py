@@ -31,6 +31,7 @@ FAILOVER_AFTER_S = 8              # keep retrying the old coordinator this long 
 FAILOVER_WAIT_S = 8               # how long to wait for each successor to come up before skipping it
 
 OPEN_DASHBOARD_ON_FAILOVER = True   # after a takeover, open the new coordinator's dashboard in each survivor's browser
+WORKER_WEB_PORT = 8081            # each worker serves a small "Worker" page here; it jumps to the new coordinator after a failover
 WEB_PORT = 8080                   # web dashboard: http://<coordinator-ip>:8080
 
 RESULTS_CSV = "storage/results/results.csv"

@@ -39,6 +39,7 @@ class WebDashboard:
         self.coordinator = coordinator
         self.coordinator_port = coordinator_port
         self.out_dir = Path(out_dir or config.OUTPUT_DIR).resolve()
+        self.web_port = config.WEB_PORT       # set to the real port by start_web_dashboard
         self.uploads = {}                     # task_id -> submit report
         self.jobs = {}                        # job_id -> job summary (see networking/job.py)
         self.lock = threading.Lock()
@@ -50,8 +51,11 @@ class WebDashboard:
                                  "output": r["output"], "error": r["error"],
                                  "worker_id": r["worker_id"]}
                        for task_id, r in self.uploads.items()}
+        successors_fn = getattr(self.coordinator, "successors_fn", None)
         snapshot.update(
-            coordinator={"address": local_ip(), "port": self.coordinator_port,
+            coordinator={"role": "coordinator", "address": local_ip(), "port": self.coordinator_port,
+                         "web_port": self.web_port,
+                         "successors": successors_fn() if successors_fn else [],
                          "output_dir": str(self.out_dir),
                          "heartbeat_interval_s": config.HEARTBEAT_INTERVAL_S,
                          "heartbeat_timeout_s": config.HEARTBEAT_TIMEOUT_S,
@@ -168,6 +172,8 @@ def make_handler(dashboard):
                 self._send(200, GRAPHS_PAGE.read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":
                 self._json(200, dashboard.state())
+            elif path == "/api/role":
+                self._json(200, {"role": "coordinator"})
             elif path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
@@ -232,6 +238,7 @@ def start_web_dashboard(coordinator, coordinator_port, port=config.WEB_PORT,
     except OSError as exc:
         return None, "web dashboard not started (port %d: %s)" % (port, exc)
     server.daemon_threads = True
+    dashboard.web_port = server.server_address[1]
     server.dashboard = dashboard
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, "http://%s:%d" % (local_ip(), server.server_address[1])
