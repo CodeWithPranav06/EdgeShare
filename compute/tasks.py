@@ -9,6 +9,10 @@ Interface: run_task(task_type, params, payload) -> (result_bytes, processing_sec
 | filter    | one strip of image | blur / denoise / Sobel edges on a horizontal strip          | light (blur, edges) to heavy (denoise) |
 | upscale   | one strip of image | enlarge 2x (Lanczos) and sharpen                       | medium |
 | sort      | one key range of records | sort 100-byte records by their 10-byte key       | light, lots of data |
+| matmul    | none (seed + rows) | rows [row_start, row_end) of C = A x B (n x n)         | heavy, checkpointed |
+| mergesort | one chunk of integers | merge sort (written out, not sorted()) of a chunk  | heavy |
+| mandelbrot| none (view + rows) | render a band of rows of the Mandelbrot fractal        | heavy |
+| raytrace  | none (rows)        | ray-trace a band of rows of a 3D scene                 | very heavy |
 
 Image results are PNG images (lossless), so a job's answer can be checked pixel for pixel
 against the same job run on one laptop.
@@ -18,8 +22,11 @@ against the same job run on one laptop.
 border would show a seam. The worker processes the strip with its overlap and cuts the
 overlap off again, so the glued result is identical to filtering the whole image at once.
 """
+import base64
 import io
+import json
 import time
+from array import array
 
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
 
@@ -149,19 +156,114 @@ def _sort(params, payload):
     return b"".join(records)
 
 
+# ------------------------------------------------------ heavy compute tasks
+
+def matrices(n, seed=0):
+    """A and B (n x n, random numbers in [0, 1)), rebuilt from the seed on every laptop,
+    so only the seed and the row numbers travel over the network."""
+    import random
+    rnd = random.Random(seed)
+    a = [[rnd.random() for _ in range(n)] for _ in range(n)]
+    b = [[rnd.random() for _ in range(n)] for _ in range(n)]
+    return a, b
+
+
+def _plan_matmul(params, payload):
+    """Rows [row_start, row_end) of C = A x B, in steps of a few rows each. After every
+    step the finished rows are a checkpoint: if this laptop dies, the next one continues."""
+    n, r0, r1 = params["n"], params["row_start"], params["row_end"]
+    steps = max(1, min(CHECKPOINT_STEPS, r1 - r0))
+    cache = {}
+
+    def step(k, acc):
+        if "ab" not in cache:                     # rebuilt once per worker, not per step
+            a, b = matrices(n, params.get("seed", 0))
+            cache["ab"] = (a, list(zip(*b)))
+        a, columns = cache["ab"]
+        lo = r0 + (r1 - r0) * k // steps
+        hi = r0 + (r1 - r0) * (k + 1) // steps
+        done = array("d")
+        done.frombytes(base64.b64decode(acc["rows"]))
+        for i in range(lo, hi):
+            done.extend(sum(x * y for x, y in zip(a[i], col)) for col in columns)
+        # finished rows travel as packed doubles (exact, 8 bytes each) inside the checkpoint
+        return {"rows": base64.b64encode(done.tobytes()).decode()}
+
+    def finish(acc):
+        done = array("d")
+        done.frombytes(base64.b64decode(acc["rows"]))
+        flat = done.tolist()
+        return json.dumps([flat[i:i + n] for i in range(0, len(flat), n)]).encode()
+
+    return steps, {"rows": ""}, step, finish
+
+
+def merge_sort(values):
+    """Bottom-up merge sort, written out in full (the algorithm, not Python's sorted()):
+    merge runs of 1, then 2, 4, 8, ... until one sorted run is left."""
+    n = len(values)
+    src, dst = list(values), [0] * n
+    width = 1
+    while width < n:
+        for lo in range(0, n, 2 * width):
+            mid, hi = min(lo + width, n), min(lo + 2 * width, n)
+            i, j, k = lo, mid, lo
+            while i < mid and j < hi:
+                if src[j] < src[i]:
+                    dst[k] = src[j]
+                    j += 1
+                else:
+                    dst[k] = src[i]
+                    i += 1
+                k += 1
+            dst[k:hi] = src[i:mid] if i < mid else src[j:hi]
+        src, dst = dst, src
+        width *= 2
+    return src
+
+
+def _mergesort(params, payload):
+    """Merge-sort one chunk of 64-bit integers (little-endian); return them sorted."""
+    from array import array
+    values = array("q")
+    values.frombytes(payload)
+    return array("q", merge_sort(values)).tobytes()
+
+
+def _mandelbrot(params, payload):
+    from compute.render import mandelbrot_rows
+    p = params
+    data = mandelbrot_rows(p["width"], p["height"], p["row_start"], p["row_end"], p.get("max_iter", 600),
+                           p.get("cx", -0.743643887), p.get("cy", 0.131825904), p.get("span", 0.0051))
+    return _png(Image.frombytes("RGB", (p["width"], p["row_end"] - p["row_start"]), data))
+
+
+def _raytrace(params, payload):
+    from compute.render import raytrace_rows
+    p = params
+    data = raytrace_rows(p["width"], p["height"], p["row_start"], p["row_end"], p.get("samples", 2))
+    return _png(Image.frombytes("RGB", (p["width"], p["row_end"] - p["row_start"]), data))
+
+
 TASKS = {"resize": _resize, "enhance": _enhance, "filter": _filter, "upscale": _upscale,
-         "sort": _sort}
+         "sort": _sort, "mergesort": _mergesort, "mandelbrot": _mandelbrot, "raytrace": _raytrace}
 
 
 # ------------------------------------------------------------- checkpoints
 # A long task can run in fixed steps and report progress (a "checkpoint") after each one;
 # if its worker dies, the next worker continues from the last checkpoint instead of from
 # zero. The networking side (PROGRESS messages, coordinator, dashboard) supports this.
-# The image tasks above are short (one photo or one strip), so they simply restart; a
-# future long task registers a plan here:
+# Matrix multiplication uses this (its acc = the rows finished so far). The image and
+# sort tasks are short (one photo, strip or chunk), so they simply restart. A new long
+# task registers a plan here:
 #     PLANS[task_type] = lambda params, payload: (total_steps, initial_acc, step(k, acc), finish(acc))
-# `acc` must be small JSON (it travels in a message header), never image data.
+# `acc` must be small JSON (it travels in a message header), never image data; a
+# checkpoint too big for one header is simply not sent (networking/client.py).
+CHECKPOINT_STEPS = 20
 PLANS = {}
+
+
+PLANS["matmul"] = _plan_matmul
 
 
 def run_stepped(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None):

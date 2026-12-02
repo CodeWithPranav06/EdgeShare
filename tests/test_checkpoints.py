@@ -36,6 +36,7 @@ def stepsum(monkeypatch):
 CASES = [
     ("stepsum", {"start": 0, "end": 50_000}, b""),
     ("stepsum", {"start": 1000, "end": 400_000}, b""),
+    ("matmul", {"n": 40, "row_start": 5, "row_end": 31, "seed": 1}, b""),   # the real checkpointed task
 ]
 
 
