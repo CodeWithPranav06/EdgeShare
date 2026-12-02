@@ -113,3 +113,39 @@ def test_bad_options_rejected():
 def test_output_types():
     assert jobs.output_ext("enhance") == "zip" and jobs.output_ext("blur") == "png"
     assert jobs.output_ext("sort") == "sorted"
+
+
+# ---- heavy compute jobs ----------------------------------------------------------
+
+def test_matmul_rows_equal_the_whole_product():
+    from compute.tasks import matrices
+    _, (answer, heatmap) = run("matmul", n=24, chunks=5, seed=3)
+    _, (whole, _) = run("matmul", n=24, chunks=1, seed=3)
+    assert answer == whole and answer["n"] == 24
+    a, b = matrices(24, 3)
+    expected = sum(sum(a[i][k] * b[k][i] for k in range(24)) for i in range(24))
+    assert abs(answer["trace"] - expected) < 1e-6
+    assert Image.open(io.BytesIO(heatmap)).size[0] >= 24
+
+
+def test_merge_sort_algorithm_and_job():
+    import random
+    from compute.tasks import merge_sort
+    values = [random.Random(4).randint(-1000, 1000) for _ in range(5001)]
+    assert merge_sort(values) == sorted(values) and merge_sort([]) == []
+    tasks, (answer, output) = run("mergesort", count=30_000, chunks=7)
+    numbers = sorted(jobs.sample_numbers(30_000))
+    assert answer["sorted"] is True and answer["numbers"] == 30_000
+    assert answer["smallest"] == str(numbers[0]) and answer["largest"] == str(numbers[-1])
+    assert output is None and len(tasks) == 7
+
+
+@pytest.mark.parametrize("job_type,options", [
+    ("mandelbrot", {"width": 120, "height": 70, "max_iter": 150}),
+    ("raytrace", {"width": 60, "height": 40, "samples": 1}),
+])
+def test_rendered_bands_glue_into_the_whole_picture(job_type, options):
+    _, (banded, output) = run(job_type, chunks=6, **options)
+    _, (whole, _) = run(job_type, chunks=1, **options)
+    assert banded["checksum"] == whole["checksum"]
+    assert Image.open(io.BytesIO(output)).size == (options["width"], options["height"])

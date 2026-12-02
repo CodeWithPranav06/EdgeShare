@@ -2,7 +2,7 @@
 
 Resource-aware distributed task processing on a local edge network (3rd sem EL project, Edge Computing theme).
 
-One **coordinator** laptop splits big jobs (photo enhancement, image denoising, blurring, resizing, upscaling, sorting) into independent tasks and sends them to **worker** laptops on the same LAN. We measure when distributed execution beats a single laptop (speedup, efficiency, break-even task size), compare schedulers, and test recovery when a worker drops.
+One **coordinator** laptop splits big jobs (3D ray tracing, Mandelbrot fractals, matrix multiplication, merge sort, photo enhancement, image denoising, blurring, resizing, upscaling, sorting) into independent tasks and sends them to **worker** laptops on the same LAN. We measure when distributed execution beats a single laptop (speedup, efficiency, break-even task size), compare schedulers, and test recovery when a worker drops.
 
 ## Quick start
 
@@ -103,6 +103,10 @@ is also saved in `output/` when run from a terminal.
 | `edges` | one 24 MP image cut into 16 strips | edge detection on one strip | light | PNG |
 | `upscale` | one 6 MP image cut into 16 strips | enlarge one strip 2× (Lanczos) and sharpen | medium | PNG (24 MP) |
 | `sort` | 1 million 100-byte records cut into 24 key ranges (TeraSort) | sort the records of one key range | light, 100 MB of data | sorted file |
+| `raytrace` | a 1280×800 3D scene cut into 40 bands of rows | ray-trace one band: spheres, checkered floor, shadows, mirror reflections, 4 rays per pixel | **very heavy** (~32 s), no data sent | PNG |
+| `mandelbrot` | a 2400×1500 fractal cut into 50 bands | compute up to 1000 iterations per pixel for one band | **heavy** (~26 s), no data sent | PNG |
+| `matmul` | C = A × B for 800×800 matrices, 40 blocks of 20 rows | compute 20 rows of C (A and B are rebuilt from a seed, so nothing is sent); **checkpointed** | **heavy** (~27 s) | heatmap PNG of C |
+| `mergesort` | 5 million numbers cut into 20 chunks | merge sort one chunk (the algorithm written out); the coordinator k-way merges the sorted chunks | **heavy** (~11 s), 40 MB of data | summary |
 
 Timings are from a 2-core laptop; yours will differ. Strip jobs send each strip with a few extra rows
 above and below (the overlap), so the glued image has no seams: it is identical to filtering the whole
@@ -118,19 +122,31 @@ python main.py job blur --image big.jpg --radius 30 --chunks 24
 python main.py job edges --host 192.168.1.20
 python main.py job upscale --image photo.jpg
 python main.py job sort --records 2000000
+python main.py job raytrace --width 1920 --height 1080   # bigger = slower on one laptop
+python main.py job mandelbrot --iterations 2000
+python main.py job matmul --n 1000
+python main.py job mergesort --count 10000000
 python main.py job all                                  # every job, one after another
 python main.py job enhance --photos 40 --no-verify      # bigger, and skip the one-laptop re-run
 ```
 
-**Which jobs get faster with more laptops?** Heavy work per byte sent (enhance, denoise) gets faster with
-every laptop you add. Light work on a lot of data (resize, blur, edges, sort) can get *slower* over Wi-Fi,
+**Which jobs get faster with more laptops?** Heavy work per byte sent (raytrace, mandelbrot, matmul,
+enhance, denoise, mergesort) gets faster with every laptop you add. Raytrace, Mandelbrot and matmul send
+almost nothing (a seed and row numbers), so they are the clearest speedup demos. The Mandelbrot bands
+also differ a lot in cost (bands crossing the fractal's edge are slow), which shows the scheduler handing
+the next band to whichever laptop is free. Light work on a lot of data (resize, blur, edges, sort) can get *slower* over Wi-Fi,
 because sending the pixels or records costs more than processing them. That break-even point is one of
 the project's results: compare the speedup column of a heavy and a light job.
 
-**Checkpoints.** If a worker dies, its unfinished task goes to another worker. Image and sort tasks are
-short (one photo, one strip or one key range), so they restart from the beginning. The checkpoint
-machinery (a long task reports progress and the next worker resumes from it, shown as `↻ from 50%`)
-is still in place for future long tasks; see `PLANS` in `compute/tasks.py` and `tests/test_checkpoints.py`.
+**Checkpoints.** If a worker dies, its unfinished task goes to another worker. Matrix multiplication
+tasks send their finished rows to the coordinator about once a second, so the next worker **continues
+from the last checkpoint** instead of starting again (the Tasks screen shows `↻ from 50%`). Try it with long
+tasks: `python main.py job matmul --n 1500 --chunks 6 --no-verify` (each task takes tens of seconds), and
+close a worker's window while it is busy. The other tasks are short (one photo,
+strip, band or chunk) and simply restart. See `PLANS` in `compute/tasks.py` and `tests/test_checkpoints.py`.
+
+All rendering and maths uses only +, −, ×, ÷ and square roots on IEEE doubles, so every laptop (Windows or
+Mac) computes bit-identical results, and the job can prove the shared answer equals the one-laptop answer.
 
 ## Demo checklist (for the mentor)
 

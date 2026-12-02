@@ -10,6 +10,7 @@ If the connection drops, the worker reconnects (with a new heartbeat thread).
 If the coordinator stays unreachable, the workers elect a new one from the succession
 list the coordinator sent with every ACK (see networking/failover.py).
 """
+import json
 import socket
 import threading
 import time
@@ -109,6 +110,8 @@ class WorkerSession:
             if now - last_sent[0] < config.CHECKPOINT_EVERY_S:
                 return
             last_sent[0] = now
+            if len(json.dumps(cp)) > config.MAX_HEADER_BYTES // 2:
+                return                            # too big for one message: skip this checkpoint
             try:
                 self.send({"type": "PROGRESS", "task_id": task_id, "checkpoint": cp,
                            "step": cp["step"], "total": cp["total"]})

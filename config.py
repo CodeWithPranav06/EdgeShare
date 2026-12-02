@@ -18,7 +18,7 @@ MIN_FREE_RAM_MB = 256             # it has less free RAM than this
 LOW_BATTERY_PERCENT = 20          # it is on battery (not plugged in) and below this
 # Missing battery information (desktops) never makes a worker unavailable.
 
-MAX_HEADER_BYTES = 1024 * 1024    # reject larger JSON headers (corrupt stream)
+MAX_HEADER_BYTES = 16 * 1024 * 1024   # reject larger JSON headers (corrupt stream); checkpoints ride in headers
 MAX_PAYLOAD_BYTES = 200 * 1024 * 1024   # reject payloads larger than 200 MB
 
 # Checkpoints: a long task sends its progress this often, so a replacement worker

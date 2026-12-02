@@ -475,7 +475,11 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
       <button data-job="edges" title="Sobel edge detection on a 24 MP image">Edge detect</button><button data-job="upscale" title="enlarge a 6 MP image to 24 MP">Upscale 2×</button>
       <button data-job="sort" title="TeraSort-style sort of 1 million 100-byte records">Sort records</button>
     </div>
-    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result (picture or download), whether the answers match and the real speedup. Enhance and Denoise are the heavy ones.</p></div>
+    <div class="job-btns">
+      <button data-job="raytrace" title="ray-trace a 3D scene with shadows and reflections, 4 rays per pixel (very heavy)">Ray-trace 3D scene</button><button data-job="mandelbrot" title="render a 2400×1500 Mandelbrot fractal (heavy)">Mandelbrot fractal</button>
+      <button data-job="matmul" title="C = A × B for 800×800 matrices, rows shared out; a resumed task continues from its checkpoint (heavy)">Matrix multiply</button><button data-job="mergesort" title="distributed merge sort of 5 million numbers: workers sort chunks, the coordinator merges them (heavy)">Merge sort</button>
+    </div>
+    <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result (picture or download), whether the answers match and the real speedup. Ray-trace, Mandelbrot, Matrix multiply, Merge sort, Enhance and Denoise are the heavy ones that speed up with more laptops.</p></div>
   </div>
   <h3>Tasks</h3>
   <div id="tasks-view"></div>
@@ -591,6 +595,10 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         edges: { tasks: 16, one: 2.3, answer: { size: '6000x4000', strips: 16 } },
         upscale: { tasks: 16, one: 4.7, answer: { size: '6000x4000', strips: 16, from: '3000x2000' } },
         sort: { tasks: 24, one: 0.5, answer: { records: 1000000, megabytes: 100, sorted: true } },
+        raytrace: { tasks: 40, one: 32.3, answer: { size: '1280x800', bands: 40, rays: 4096000 } },
+        mandelbrot: { tasks: 50, one: 26.4, answer: { size: '2400x1500', bands: 50, max_iterations: 1000 } },
+        matmul: { tasks: 40, one: 27.2, answer: { n: 800, multiply_adds: 512000000 } },
+        mergesort: { tasks: 20, one: 11.0, answer: { numbers: 5000000, sorted: true } },
     };
     DEMO.jobs = [];
     function demoJob(type) {
@@ -800,7 +808,9 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
     }
 
     const JOB_NAMES = { enhance: 'Enhance photos', denoise: 'Denoise image', resize: 'Resize photos',
-                        blur: 'Blur image', edges: 'Edge detect', upscale: 'Upscale 2×', sort: 'Sort records' };
+                        blur: 'Blur image', edges: 'Edge detect', upscale: 'Upscale 2×', sort: 'Sort records',
+                        raytrace: 'Ray-trace 3D scene', mandelbrot: 'Mandelbrot fractal', matmul: 'Matrix multiply',
+                        mergesort: 'Merge sort' };
     function fmtVal(v) {
         if (v == null) return '–';
         if (typeof v === 'number') return v.toLocaleString();
@@ -872,6 +882,10 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         if (j.job === 'sort')
             return esc(a.records.toLocaleString()) + ' records ' + (a.sorted ? 'in order' : '<span class="bad">NOT in order</span>') + link('sorted file');
         if (j.job === 'upscale') return esc(a.from) + ' → ' + esc(a.size) + link('image');
+        if (j.job === 'matmul') return esc(a.n) + '×' + esc(a.n) + ' product, ' + esc(a.multiply_adds.toLocaleString()) + ' multiply-adds' + link('heatmap');
+        if (j.job === 'mergesort') return esc(a.numbers.toLocaleString()) + ' numbers ' + (a.sorted ? 'in order' : '<span class="bad">NOT in order</span>');
+        if (j.job === 'raytrace') return esc(a.size) + ', ' + esc(a.rays.toLocaleString()) + ' rays' + link('image');
+        if (j.job === 'mandelbrot') return esc(a.size) + ', up to ' + esc(a.max_iterations) + ' iterations/pixel' + link('image');
         return esc(a.size) + (a.radius != null ? ', radius ' + esc(a.radius) : '') +
             (a.filter_size != null ? ', ' + esc(a.filter_size) + '×' + esc(a.filter_size) + ' filter' : '') + link('image');
     }

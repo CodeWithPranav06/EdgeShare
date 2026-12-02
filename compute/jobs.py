@@ -13,6 +13,8 @@ Three kinds of job:
   batch jobs  - many photos, ONE TASK PER PHOTO. Output: a ZIP of the processed photos.
   strip jobs  - ONE BIG IMAGE cut into horizontal strips, one task per strip. The
                 strips are glued back together. Output: one PNG.
+  compute     - matmul, mergesort, mandelbrot, raytrace: heavy pure-Python computing,
+                little or no data per task (see below).
   sort        - TeraSort: millions of 100-byte records with a 10-byte key. The coordinator
                 samples the keys and cuts the key space into ranges (one task per range),
                 each worker sorts its range, and the sorted ranges are simply joined in
@@ -27,6 +29,10 @@ Three kinds of job:
 | edges    | strip | edge detection on one strip                            | light         |
 | upscale  | strip | enlarge one strip 2x (Lanczos) and sharpen it          | medium        |
 | sort     | sort  | sort the records whose keys fall in one key range      | light, much data |
+| matmul   | compute | rows of C = A x B (800 x 800), A and B rebuilt from a seed | heavy, checkpointed |
+| mergesort| compute | merge sort one chunk of 5 M integers; chunks k-way merged | heavy          |
+| mandelbrot| compute | render a band of rows of a 2400 x 1500 fractal         | heavy          |
+| raytrace | compute | ray-trace a band of rows of a 3D scene (4 rays/pixel)  | very heavy     |
 
 Without your own pictures, realistic test photos are generated (fixed seed, so the same
 every time). The default sizes are chosen so the heavy jobs take tens of seconds on one
@@ -48,7 +54,8 @@ from compute.tasks import FILTERS, UPSCALE_FACTOR, strip_overlap
 
 BATCH_JOBS = ("resize", "enhance")
 STRIP_JOBS = ("blur", "denoise", "edges", "upscale")
-JOB_TYPES = BATCH_JOBS + STRIP_JOBS + ("sort",)
+COMPUTE_JOBS = ("matmul", "mergesort", "mandelbrot", "raytrace")
+JOB_TYPES = BATCH_JOBS + STRIP_JOBS + ("sort",) + COMPUTE_JOBS
 
 RECORD_SIZE = 100                         # TeraSort record: 10-byte key + 90-byte value
 KEY_SIZE = 10
@@ -65,6 +72,10 @@ DEFAULTS = {
     "edges": {"chunks": 16},
     "upscale": {"chunks": 16},
     "sort": {"records": 1_000_000, "chunks": 24},      # 100 MB of records
+    "matmul": {"n": 800, "chunks": 40, "seed": 0},
+    "mergesort": {"count": 5_000_000, "chunks": 20},
+    "mandelbrot": {"width": 2400, "height": 1500, "max_iter": 1000, "chunks": 50},
+    "raytrace": {"width": 1280, "height": 800, "samples": 2, "chunks": 40},
 }
 
 DESCRIPTIONS = {
@@ -75,6 +86,10 @@ DESCRIPTIONS = {
     "edges": "Find edges in one big image",
     "upscale": "Upscale one image 2x",
     "sort": "Sort 1 million records",
+    "matmul": "Multiply two 800 x 800 matrices",
+    "mergesort": "Merge sort 5 million numbers",
+    "mandelbrot": "Render a Mandelbrot fractal",
+    "raytrace": "Ray-trace a 3D scene",
 }
 
 
@@ -82,6 +97,8 @@ def output_ext(job_type):
     """File type of a job's output: a ZIP of photos, one PNG, or the sorted records."""
     if job_type == "sort":
         return "sorted"
+    if job_type == "mergesort":
+        return None                               # the answer is the summary, no file
     return "zip" if job_type in BATCH_JOBS else "png"
 
 
@@ -177,6 +194,8 @@ def split(job_type, **options):
 
     if job_type == "sort":
         return _split_sort(opts)
+    if job_type in COMPUTE_JOBS:
+        return _split_compute(job_type, opts)
 
     # strip jobs
     if job_type == "denoise" and int(opts["size"]) not in (3, 5, 7, 9):
@@ -237,6 +256,66 @@ def _split_sort(opts):
             for i, bucket in enumerate(buckets)]
 
 
+def sample_numbers(count, seed=13):
+    """`count` random 64-bit integers (as an array) for the merge sort job."""
+    from array import array
+    rnd = random.Random(seed)
+    return array("q", (rnd.randrange(-2 ** 62, 2 ** 62) for _ in range(count)))
+
+
+def _split_compute(job_type, opts):
+    chunks = int(opts["chunks"])
+    if job_type == "mergesort":
+        from array import array
+        numbers = opts.get("numbers")
+        numbers = array("q", numbers) if numbers is not None else sample_numbers(int(opts["count"]))
+        if not numbers:
+            raise ValueError("no numbers to sort")
+        parts = _ranges(len(numbers), chunks)
+        ids = _ids("ms", len(parts))
+        return [{"task_id": ids[i], "task_type": "mergesort", "payload": numbers[lo:hi].tobytes(),
+                 "name": "merge sort chunk %d/%d" % (i + 1, len(parts)), "params": {"count": hi - lo}}
+                for i, (lo, hi) in enumerate(parts)]
+
+    if job_type == "matmul":
+        n = int(opts["n"])
+        if n < 1:
+            raise ValueError("matrix size must be at least 1")
+        parts, common = _ranges(n, chunks), {"n": n, "seed": int(opts["seed"])}
+        label = "rows"
+    else:                                         # mandelbrot / raytrace: bands of image rows
+        width, height = int(opts["width"]), int(opts["height"])
+        if width < 1 or height < 1:
+            raise ValueError("width and height must be at least 1")
+        parts, common = _ranges(height, chunks), {"width": width, "height": height}
+        if job_type == "mandelbrot":
+            common["max_iter"] = int(opts["max_iter"])
+        else:
+            common["samples"] = int(opts["samples"])
+        label = "rows"
+    ids = _ids(job_type[:2], len(parts))
+    return [{"task_id": ids[i], "task_type": job_type, "payload": b"",
+             "name": "%s %s %d-%d" % (job_type, label, lo, hi - 1),
+             "params": dict(common, row_start=lo, row_end=hi)} for i, (lo, hi) in enumerate(parts)]
+
+
+def _heatmap(rows):
+    """A picture of matrix C: every value coloured from low (dark blue) to high (orange)."""
+    from compute.render import PALETTE
+    low = min(min(r) for r in rows)
+    high = max(max(r) for r in rows)
+    spread = (high - low) or 1.0
+    ramp = PALETTE[:200]
+    data = bytearray()
+    for row in rows:
+        for value in row:
+            data += bytes(ramp[min(199, int((value - low) / spread * 199))])
+    n = len(rows)
+    img = Image.frombytes("RGB", (n, n), bytes(data))
+    scale = max(1, 720 // n)
+    return img.resize((n * scale, n * scale), Image.NEAREST)
+
+
 # ------------------------------------------------------------------- merge
 
 def _pixels_digest(images):
@@ -255,6 +334,45 @@ def merge(job_type, tasks, results):
     if missing:
         raise ValueError("%d task(s) have no result" % len(missing))
     parts = [results[t["task_id"]] for t in tasks]
+
+    if job_type == "mergesort":
+        import heapq
+        from array import array
+        chunks = []
+        for part in parts:
+            values = array("q")
+            values.frombytes(part)
+            chunks.append(values)
+        merged = array("q", heapq.merge(*chunks))  # the final merge step of merge sort
+        in_order = all(merged[i] <= merged[i + 1] for i in range(len(merged) - 1))
+        return {"numbers": len(merged), "sorted": in_order,
+                # as text: 64-bit numbers lose digits in the browser's JavaScript numbers
+                "smallest": str(merged[0]), "largest": str(merged[-1]), "median": str(merged[len(merged) // 2]),
+                "checksum": hashlib.sha256(merged.tobytes()).hexdigest()[:16]}, None
+
+    if job_type == "matmul":
+        import json
+        rows = [row for part in parts for row in json.loads(part)]
+        n = len(rows)
+        out = io.BytesIO()
+        _heatmap(rows).save(out, format="PNG")
+        return {"n": n, "multiply_adds": n ** 3,
+                "trace": round(sum(rows[i][i] for i in range(n)), 6),
+                "checksum": hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]}, out.getvalue()
+
+    if job_type in ("mandelbrot", "raytrace"):
+        first = tasks[0]["params"]
+        canvas = Image.new("RGB", (first["width"], first["height"]))
+        for task, part in zip(tasks, parts):
+            canvas.paste(Image.open(io.BytesIO(part)).convert("RGB"), (0, task["params"]["row_start"]))
+        out = io.BytesIO()
+        canvas.save(out, format="PNG", compress_level=1)
+        answer = {"size": "%dx%d" % canvas.size, "bands": len(tasks), "checksum": _pixels_digest([canvas])}
+        if job_type == "mandelbrot":
+            answer["max_iterations"] = first["max_iter"]
+        else:
+            answer["rays"] = first["width"] * first["height"] * first["samples"] ** 2
+        return answer, out.getvalue()
 
     if job_type == "sort":
         data = b"".join(parts)                     # ranges are already in key order

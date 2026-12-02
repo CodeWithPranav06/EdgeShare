@@ -8,6 +8,10 @@
     python main.py job edges --image big.jpg
     python main.py job upscale --image photo.jpg        # 2x larger
     python main.py job sort --records 2000000           # TeraSort-style sort of 2 M records
+    python main.py job matmul --n 800                   # C = A x B, rows shared out (checkpointed)
+    python main.py job mergesort --count 4000000        # distributed merge sort of 4 M numbers
+    python main.py job mandelbrot --width 2560 --height 1600 --iterations 1500
+    python main.py job raytrace --width 1920 --height 1080 --samples 2
     python main.py job all                              # every job, one after another
 
 Options: --host <coordinator-ip>  --port 5000  --chunks N  --out output  --no-verify
@@ -149,7 +153,9 @@ def job_options(args):
     return {"chunks": args.chunks, "photos": photos, "max_side": args.max_side,
             "image": Path(args.image).read_bytes() if args.image else None,
             "radius": args.radius, "size": args.size, "records": args.records,
-            "data": Path(args.data).read_bytes() if args.data else None}
+            "data": Path(args.data).read_bytes() if args.data else None,
+            "n": args.n, "count": args.count, "width": args.width, "height": args.height,
+            "max_iter": args.iterations, "samples": args.samples}
 
 
 def main(argv=None):
@@ -166,6 +172,12 @@ def main(argv=None):
     parser.add_argument("--size", type=int, choices=(3, 5, 7, 9), help="denoise: filter size (default 5)")
     parser.add_argument("--records", type=int, help="sort: number of 100-byte records (default 1,000,000)")
     parser.add_argument("--data", help="sort: a file of 100-byte records (default: generated)")
+    parser.add_argument("--n", type=int, help="matmul: matrix size n x n (default 800)")
+    parser.add_argument("--count", type=int, help="mergesort: how many numbers (default 5,000,000)")
+    parser.add_argument("--width", type=int, help="mandelbrot/raytrace: picture width")
+    parser.add_argument("--height", type=int, help="mandelbrot/raytrace: picture height")
+    parser.add_argument("--iterations", type=int, help="mandelbrot: max iterations per pixel (default 1000)")
+    parser.add_argument("--samples", type=int, help="raytrace: rays per pixel = samples^2 (default 2)")
     parser.add_argument("--out", default=config.OUTPUT_DIR)
     parser.add_argument("--no-verify", action="store_true", help="skip the single-laptop check")
     args = parser.parse_args(argv)
