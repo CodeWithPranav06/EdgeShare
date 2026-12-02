@@ -2,10 +2,11 @@
 
     http://<worker-ip>:8081     title "WORKER": who this laptop is and which coordinator it follows
 
-When the coordinator dies and the workers elect a new one, this page switches itself:
-  - on the laptop that becomes the coordinator, it jumps to that laptop's own coordinator
-    dashboard (titled "COORDINATOR");
-  - on every other worker, it jumps to the new coordinator's dashboard.
+When the coordinator dies and the workers elect a new one:
+  - on the laptop that becomes the coordinator, this page jumps to that laptop's own
+    coordinator dashboard (titled "COORDINATOR");
+  - every other worker stays on this WORKER page, which switches to the new coordinator
+    (name, address, link to its dashboard) and keeps the WORKER title.
 The `WorkerRole` object is updated by networking/client.py; the page only polls it.
 """
 import json
@@ -29,7 +30,8 @@ class WorkerRole:
         self.coordinator_port = port
         self.connected = False
         self.successors = []
-        self.redirect_url = None              # set after a failover: where the page must go
+        self.redirect_url = None              # only the promoted laptop: its coordinator dashboard
+        self.notice = None                    # e.g. "Coordinator changed: W1 is now the coordinator"
         self.failovers = 0
         self.last_viewed = 0.0
         self.lock = threading.Lock()
@@ -52,11 +54,12 @@ class WorkerRole:
             self.role, self.redirect_url, self.connected = "coordinator", dashboard_url, True
             self.failovers += 1
 
-    def following(self, host, dashboard_url):
-        """Another laptop is the new coordinator: follow it."""
+    def following(self, host, name=None):
+        """Another laptop is the new coordinator: follow it, but stay a worker."""
         with self.lock:
-            self.role, self.redirect_url = "worker", dashboard_url
+            self.role, self.redirect_url = "worker", None
             self.coordinator_host, self.failovers = host, self.failovers + 1
+            self.notice = "Coordinator changed: %s is now the coordinator" % (name or host)
 
     def viewer_active(self):
         return time.monotonic() - self.last_viewed < VIEWER_RECENT_S
@@ -67,6 +70,7 @@ class WorkerRole:
                     "coordinator": self.coordinator_host, "coordinator_port": self.coordinator_port,
                     "connected": self.connected, "successors": self.successors,
                     "redirect_url": self.redirect_url, "failovers": self.failovers,
+                    "notice": self.notice,
                     "dashboard_url": ("http://%s:%d" % (self.coordinator_host, config.WEB_PORT)
                                       if self.coordinator_host else None)}
 
@@ -111,12 +115,14 @@ PAGE = """<!doctype html>
       $('coord').textContent = r.coordinator ? r.coordinator + ':' + r.coordinator_port : 'looking...';
       $('conn').innerHTML = r.connected ? '<span class="ok">connected</span>' : '<span class="bad">lost, retrying</span>';
       $('next').textContent = r.successors.length ? r.successors.map(s => s.worker_id).join(' > ') : '-';
-      if (r.redirect_url) {                       // a failover happened: go to the new dashboard
-        $('note').textContent = 'Coordinator changed. Opening ' + r.redirect_url + ' ...';
+      if (r.redirect_url) {                       // this laptop became the coordinator
+        $('note').textContent = 'This laptop is now the coordinator. Opening ' + r.redirect_url + ' ...';
         window.location.href = r.redirect_url;
         return;
       }
-      if (r.dashboard_url) $('note').innerHTML = 'Coordinator dashboard: <a href="' + r.dashboard_url + '">' + r.dashboard_url + '</a>';
+      let note = r.notice ? r.notice + '. ' : '';
+      if (r.dashboard_url) note += 'Coordinator dashboard: <a href="' + r.dashboard_url + '" target="_blank">' + r.dashboard_url + '</a>';
+      $('note').innerHTML = note;
     } catch (e) { $('conn').innerHTML = '<span class="bad">this worker is not responding</span>'; }
     setTimeout(tick, 1000);
   }

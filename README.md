@@ -165,10 +165,11 @@ Mac) computes bit-identical results, and the job can prove the shared answer equ
    dashboard runs at `http://<that-laptop-ip>:8080`. Unfinished images are not lost: the new coordinator
    finishes them and saves them in its `output/recovered/` folder.
    **Titles follow the role:** every worker serves a small page at `http://<worker-ip>:8081` titled
-   **WORKER**; the coordinator's dashboard carries a **COORDINATOR** badge. When the coordinator dies, the
-   promoted laptop's page becomes **COORDINATOR** and jumps to its dashboard, and every other worker's
-   page (and any browser still open on the dead coordinator's dashboard) jumps to the new coordinator's
-   dashboard on its own, staying **WORKER** until it is promoted. Turn the worker page off with `--no-web`.
+   **WORKER**; the coordinator's dashboard carries a **COORDINATOR** badge. When the coordinator dies, only
+   the promoted laptop changes: its page becomes **COORDINATOR** and jumps to its dashboard. Every other
+   worker stays on its **WORKER** page, which now shows the new coordinator and a link to its dashboard.
+   A browser left open on the dead coordinator's dashboard goes to the worker page on that laptop, or to the
+   new coordinator if the laptop runs no worker. Turn the worker page off with `--no-web`.
 7. Unplug a laptop below 20% battery (or lower `LOW_BATTERY_PERCENT` for the demo): it becomes
    **unavailable** and is skipped while others are free.
 8. Restart with `--scheduler resource_weighted` and repeat: the stronger laptop gets more tasks.

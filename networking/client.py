@@ -235,13 +235,17 @@ def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=Tr
                     web_port = None
                     if new_local is not None and getattr(new_local, "web_server", None):
                         web_port = new_local.web_server.server_address[1]
-                    # A tab on the worker page already follows the change by itself, so
-                    # only open a new browser tab when nobody is looking at it.
-                    url = fo.open_dashboard(new_host, web_port, open_browser=not role.viewer_active())
                     if new_local is not None:
+                        # We are the coordinator now: show its dashboard (a tab on the worker
+                        # page jumps there by itself, so only open a tab if nobody is looking).
+                        url = fo.open_dashboard(new_host, web_port,
+                                                open_browser=not role.viewer_active())
                         role.promoted(url)
                     else:
-                        role.following(new_host, url)
+                        # Another laptop took over: we stay a worker. Our worker page shows it.
+                        name = next((e["worker_id"] for e in successors if e.get("host") == new_host), None)
+                        role.following(new_host, name)
+                        print(f"[failover] staying a worker of {name or new_host}")
                     continue
                 print("[worker] no successor found; still trying the old coordinator")
                 lost_since = time.monotonic()
