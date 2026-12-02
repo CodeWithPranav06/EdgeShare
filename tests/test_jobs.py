@@ -140,6 +140,38 @@ def test_merge_sort_algorithm_and_job():
     assert output is None and len(tasks) == 7
 
 
+@pytest.mark.parametrize("board", [4, 5, 6, 8, 9, 10])
+def test_nqueens_counts_the_known_number_of_solutions(board):
+    from compute.tasks import QUEENS_KNOWN
+    tasks, (answer, output) = run("nqueens", board=board, chunks=7)
+    assert answer["solutions"] == QUEENS_KNOWN[board] and answer["matches_known_value"] is True
+    assert output is None and jobs.output_ext("nqueens") is None
+    _, (whole, _) = run("nqueens", board=board, chunks=1)
+    assert whole == answer                              # the split does not change the answer
+
+
+def test_nqueens_rejects_bad_board_sizes():
+    for board in (3, 18):
+        with pytest.raises(ValueError):
+            jobs.split("nqueens", board=board)
+
+
+def test_collatz_finds_the_longest_chain_whatever_the_split():
+    from compute.tasks import collatz_length
+    assert collatz_length(1) == 0 and collatz_length(27) == 111
+    _, (answer, output) = run("collatz", limit=100_000, chunks=9)
+    _, (whole, _) = run("collatz", limit=100_000, chunks=1)
+    assert answer == whole and output is None
+    assert answer["start_number"] == 77031 and answer["chain_steps"] == 350   # known for < 100,000
+    assert answer["limit"] == 100_000
+
+
+def test_collatz_tie_goes_to_the_smallest_start():
+    # 2^k and others tie nowhere below 3, but starts 1..2 must give 2 (1 step), not 1 (0 steps)
+    _, (answer, _) = run("collatz", limit=3, chunks=2)
+    assert (answer["start_number"], answer["chain_steps"]) == (2, 1)
+
+
 @pytest.mark.parametrize("job_type,options", [
     ("mandelbrot", {"width": 120, "height": 70, "max_iter": 150}),
     ("raytrace", {"width": 60, "height": 40, "samples": 1}),

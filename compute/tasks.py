@@ -11,6 +11,8 @@ Interface: run_task(task_type, params, payload) -> (result_bytes, processing_sec
 | sort      | one key range of records | sort 100-byte records by their 10-byte key       | light, lots of data |
 | matmul    | none (seed + rows) | rows [row_start, row_end) of C = A x B (n x n)         | heavy, checkpointed |
 | mergesort | one chunk of integers | merge sort (written out, not sorted()) of a chunk  | heavy |
+| nqueens   | none (board + slice) | count the N-Queens solutions of a slice of opening placements | heavy, checkpointed |
+| collatz   | none (range)       | find the longest Collatz chain among the starting numbers [lo, hi) | heavy, checkpointed |
 | mandelbrot| none (view + rows) | render a band of rows of the Mandelbrot fractal        | heavy |
 | raytrace  | none (rows)        | ray-trace a band of rows of a 3D scene                 | very heavy |
 
@@ -264,6 +266,96 @@ PLANS = {}
 
 
 PLANS["matmul"] = _plan_matmul
+
+
+# ---- N-Queens: how many ways can n queens share an n x n board without attacking?
+# The first QUEENS_PREFIX_ROWS rows are fixed in every possible (legal) way, in a fixed
+# order; a task owns a slice [start, end) of those opening placements and counts how many
+# complete solutions each one leads to. The checkpoint is just the running count (an int).
+QUEENS_PREFIX_ROWS = 3
+QUEENS_KNOWN = {4: 2, 5: 10, 6: 4, 7: 40, 8: 92, 9: 352, 10: 724, 11: 2680, 12: 14200,
+                13: 73712, 14: 365596, 15: 2279184, 16: 14772512, 17: 95815104}
+
+
+def queens_prefixes(n):
+    """Every legal placement of the first rows, in a fixed order: (columns, diagonals) bitmasks."""
+    full, depth, found = (1 << n) - 1, min(QUEENS_PREFIX_ROWS, n), []
+
+    def place(row, cols, left, right):
+        if row == depth:
+            found.append((cols, left, right))
+            return
+        free = full & ~(cols | left | right)
+        while free:
+            bit = free & -free
+            free ^= bit
+            place(row + 1, cols | bit, ((left | bit) << 1) & full, (right | bit) >> 1)
+
+    place(0, 0, 0, 0)
+    return found
+
+
+def queens_completions(full, cols, left, right):
+    """Number of ways to finish a board from this state (bitmask back-tracking)."""
+    if cols == full:
+        return 1
+    count, free = 0, full & ~(cols | left | right)
+    while free:
+        bit = free & -free
+        free ^= bit
+        count += queens_completions(full, cols | bit, ((left | bit) << 1) & full, (right | bit) >> 1)
+    return count
+
+
+def _plan_nqueens(params, payload):
+    n, start, end = params["n"], params["start"], params["end"]
+    steps = max(1, min(CHECKPOINT_STEPS, end - start))
+    full, cache = (1 << n) - 1, {}
+
+    def step(k, acc):
+        if "p" not in cache:                      # the opening list is rebuilt once per worker
+            cache["p"] = queens_prefixes(n)
+        lo = start + (end - start) * k // steps
+        hi = start + (end - start) * (k + 1) // steps
+        return {"solutions": acc["solutions"] + sum(
+            queens_completions(full, *cache["p"][i]) for i in range(lo, hi))}
+
+    return steps, {"solutions": 0}, step, lambda acc: json.dumps(acc).encode()
+
+
+PLANS["nqueens"] = _plan_nqueens
+
+
+# ---- Collatz: which starting number below a limit has the longest chain (3n+1 / n/2) to 1?
+# The task's range is cut into CHECKPOINT_STEPS blocks. The checkpoint is the best number
+# so far and its chain length: pure integer maths, so a resumed task always gives the same
+# answer. Ties go to the smallest number, so the split into tasks does not matter.
+
+def collatz_length(x):
+    """Number of steps for x to reach 1."""
+    steps = 0
+    while x != 1:
+        x = x >> 1 if not x & 1 else 3 * x + 1
+        steps += 1
+    return steps
+
+
+def _plan_collatz(params, payload):
+    lo, hi = params["lo"], params["hi"]
+    steps = max(1, min(CHECKPOINT_STEPS, hi - lo))
+
+    def step(k, acc):
+        best, length = acc["best"], acc["length"]
+        for x in range(lo + (hi - lo) * k // steps, lo + (hi - lo) * (k + 1) // steps):
+            n = collatz_length(x)
+            if n > length:
+                best, length = x, n
+        return {"best": best, "length": length}
+
+    return steps, {"best": lo, "length": -1}, step, lambda acc: json.dumps(acc).encode()
+
+
+PLANS["collatz"] = _plan_collatz
 
 
 def run_stepped(task_type, params, payload=b"", checkpoint=None, on_checkpoint=None):

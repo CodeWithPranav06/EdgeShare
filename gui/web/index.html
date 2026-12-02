@@ -477,7 +477,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
     </div>
     <div class="job-btns">
       <button data-job="raytrace" title="ray-trace a 3D scene with shadows and reflections, 4 rays per pixel (very heavy)">Ray-trace 3D scene</button><button data-job="mandelbrot" title="render a 2400×1500 Mandelbrot fractal (heavy)">Mandelbrot fractal</button>
-      <button data-job="matmul" title="C = A × B for 800×800 matrices, rows shared out; a resumed task continues from its checkpoint (heavy)">Matrix multiply</button><button data-job="mergesort" title="distributed merge sort of 5 million numbers: workers sort chunks, the coordinator merges them (heavy)">Merge sort</button>
+      <button data-job="matmul" title="C = A × B for 800×800 matrices, rows shared out; a resumed task continues from its checkpoint (heavy)">Matrix multiply</button><button data-job="nqueens" title="count the solutions of the 15-Queens puzzle: workers count slices of opening placements; a resumed task continues from its checkpoint (heavy)">N-Queens</button><button data-job="collatz" title="find the starting number below 5 million with the longest Collatz chain; a resumed task continues from its checkpoint (heavy)">Collatz chain</button><button data-job="mergesort" title="distributed merge sort of 5 million numbers: workers sort chunks, the coordinator merges them (heavy)">Merge sort</button>
     </div>
     <div id="jobs-view"><p class="muted">Each job is split into tasks for the workers, then run on one laptop too: the card shows live progress, the result (picture or download), whether the answers match and the real speedup. Ray-trace, Mandelbrot, Matrix multiply, Merge sort, Enhance and Denoise are the heavy ones that speed up with more laptops.</p></div>
   </div>
@@ -598,6 +598,8 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         raytrace: { tasks: 40, one: 32.3, answer: { size: '1280x800', bands: 40, rays: 4096000 } },
         mandelbrot: { tasks: 50, one: 26.4, answer: { size: '2400x1500', bands: 50, max_iterations: 1000 } },
         matmul: { tasks: 40, one: 27.2, answer: { n: 800, multiply_adds: 512000000 } },
+        nqueens: { tasks: 40, one: 42.0, answer: { board: '15x15', solutions: 2279184, matches_known_value: true } },
+        collatz: { tasks: 40, one: 41.0, answer: { limit: 5000000, start_number: 3732423, chain_steps: 596 } },
         mergesort: { tasks: 20, one: 11.0, answer: { numbers: 5000000, sorted: true } },
     };
     DEMO.jobs = [];
@@ -821,7 +823,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
     const JOB_NAMES = { enhance: 'Enhance photos', denoise: 'Denoise image', resize: 'Resize photos',
                         blur: 'Blur image', edges: 'Edge detect', upscale: 'Upscale 2×', sort: 'Sort records',
                         raytrace: 'Ray-trace 3D scene', mandelbrot: 'Mandelbrot fractal', matmul: 'Matrix multiply',
-                        mergesort: 'Merge sort' };
+                        mergesort: 'Merge sort', nqueens: 'N-Queens', collatz: 'Collatz chain' };
     function fmtVal(v) {
         if (v == null) return '–';
         if (typeof v === 'number') return v.toLocaleString();
@@ -894,6 +896,8 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
             return esc(a.records.toLocaleString()) + ' records ' + (a.sorted ? 'in order' : '<span class="bad">NOT in order</span>') + link('sorted file');
         if (j.job === 'upscale') return esc(a.from) + ' → ' + esc(a.size) + link('image');
         if (j.job === 'matmul') return esc(a.n) + '×' + esc(a.n) + ' product, ' + esc(a.multiply_adds.toLocaleString()) + ' multiply-adds' + link('heatmap');
+        if (j.job === 'nqueens') return esc(a.solutions.toLocaleString()) + ' solutions on a ' + esc(a.board) + ' board' + (a.matches_known_value === true ? ' (matches the known value)' : a.matches_known_value === false ? ' <span class="bad">(differs from the known value)</span>' : '');
+        if (j.job === 'collatz') return 'longest chain below ' + esc(Number(a.limit).toLocaleString()) + ': start at ' + esc(Number(a.start_number).toLocaleString()) + ', ' + esc(a.chain_steps) + ' steps';
         if (j.job === 'mergesort') return esc(a.numbers.toLocaleString()) + ' numbers ' + (a.sorted ? 'in order' : '<span class="bad">NOT in order</span>');
         if (j.job === 'raytrace') return esc(a.size) + ', ' + esc(a.rays.toLocaleString()) + ' rays' + link('image');
         if (j.job === 'mandelbrot') return esc(a.size) + ', up to ' + esc(a.max_iterations) + ' iterations/pixel' + link('image');

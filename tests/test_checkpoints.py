@@ -37,6 +37,8 @@ CASES = [
     ("stepsum", {"start": 0, "end": 50_000}, b""),
     ("stepsum", {"start": 1000, "end": 400_000}, b""),
     ("matmul", {"n": 40, "row_start": 5, "row_end": 31, "seed": 1}, b""),   # the real checkpointed task
+    ("nqueens", {"n": 9, "start": 3, "end": 60}, b""),
+    ("collatz", {"lo": 1, "hi": 20_000}, b""),
 ]
 
 

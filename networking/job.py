@@ -10,6 +10,8 @@
     python main.py job sort --records 2000000           # TeraSort-style sort of 2 M records
     python main.py job matmul --n 800                   # C = A x B, rows shared out (checkpointed)
     python main.py job mergesort --count 4000000        # distributed merge sort of 4 M numbers
+    python main.py job nqueens --board 14               # count the 14-Queens solutions (checkpointed)
+    python main.py job collatz --limit 3000000          # longest Collatz chain below 3 M (checkpointed)
     python main.py job mandelbrot --width 2560 --height 1600 --iterations 1500
     python main.py job raytrace --width 1920 --height 1080 --samples 2
     python main.py job all                              # every job, one after another
@@ -154,7 +156,7 @@ def job_options(args):
             "image": Path(args.image).read_bytes() if args.image else None,
             "radius": args.radius, "size": args.size, "records": args.records,
             "data": Path(args.data).read_bytes() if args.data else None,
-            "n": args.n, "count": args.count, "width": args.width, "height": args.height,
+            "n": args.n, "board": args.board, "count": args.count, "limit": args.limit, "width": args.width, "height": args.height,
             "max_iter": args.iterations, "samples": args.samples}
 
 
@@ -173,6 +175,8 @@ def main(argv=None):
     parser.add_argument("--records", type=int, help="sort: number of 100-byte records (default 1,000,000)")
     parser.add_argument("--data", help="sort: a file of 100-byte records (default: generated)")
     parser.add_argument("--n", type=int, help="matmul: matrix size n x n (default 800)")
+    parser.add_argument("--board", type=int, help="nqueens: board size (4 to 17, default 15)")
+    parser.add_argument("--limit", type=int, help="collatz: starting numbers below this (default 5,000,000)")
     parser.add_argument("--count", type=int, help="mergesort: how many numbers (default 5,000,000)")
     parser.add_argument("--width", type=int, help="mandelbrot/raytrace: picture width")
     parser.add_argument("--height", type=int, help="mandelbrot/raytrace: picture height")
