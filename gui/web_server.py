@@ -17,6 +17,7 @@ This is meant for a trusted LAN demo: there is no login.
 """
 import json
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -77,25 +78,43 @@ class WebDashboard:
         return task_id
 
     def job_list(self):
+        now = time.time()
         with self.lock:
-            return [{k: v for k, v in job.items() if k != "output"} for job in self.jobs.values()]
+            listed = []
+            for job in self.jobs.values():
+                item = {k: v for k, v in job.items() if k not in ("output", "started_at")}
+                if job["state"] in ("running", "verifying"):
+                    item["elapsed_s"] = round(now - job["started_at"], 1)
+                listed.append(item)
+            return listed
 
     def run_job(self, job_type, verify=True):
         from networking.job import run_job
         job_id = "job-" + uuid.uuid4().hex[:6]
         with self.lock:
             self.jobs[job_id] = {"id": job_id, "job": job_type, "state": "running",
-                                 "done": 0, "tasks": None}
+                                 "done": 0, "tasks": None, "task_ids": [],
+                                 "started_at": time.time()}
+
+        def started(tasks):
+            with self.lock:
+                self.jobs[job_id].update(tasks=len(tasks), task_ids=[t["task_id"] for t in tasks])
 
         def progress(done, total):
             with self.lock:
-                self.jobs[job_id].update(done=done, tasks=total)
+                job = self.jobs[job_id]
+                job.update(done=done, tasks=total)
+                if done == total and verify:       # merging, then re-running on one laptop
+                    job["state"] = "verifying"
+
+        started_at = time.time()
 
         def work():
             try:
                 summary = run_job(job_type, "127.0.0.1", self.coordinator_port,
-                                  verify=verify, on_progress=progress)
+                                  verify=verify, on_progress=progress, on_start=started)
                 summary["state"] = "failed" if summary["failed"] else "done"
+                summary["elapsed_s"] = round(time.time() - started_at, 2)
             except Exception as exc:              # show the error on the page
                 summary = {"state": "failed", "errors": ["%s: %s" % (type(exc).__name__, exc)]}
             with self.lock:

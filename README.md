@@ -96,7 +96,7 @@ Scroll to the fifth screen of the dashboard, **Live Graphs** (or open `http://<c
 for 3D charts you can drag to rotate: a ribbon per laptop over the last two minutes (CPU, RAM, battery,
 throughput, live speedup or queue), and 3D bars of the tasks each laptop finished (glow = average task time).
 
-**Run a job** (buttons on that screen, or from a terminal) splits one big computation into tasks for the
+**Run a job** (buttons on the dashboard's **Tasks** screen, or from a terminal; each job gets a card with live progress, the full result, and the single-laptop check) splits one big computation into tasks for the
 workers, merges the answers, re-runs it on one laptop to check the answer is identical, and prints the
 measured speedup:
 
