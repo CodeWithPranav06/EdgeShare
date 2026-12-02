@@ -54,7 +54,7 @@ from compute.tasks import FILTERS, UPSCALE_FACTOR, strip_overlap
 
 BATCH_JOBS = ("resize", "enhance")
 STRIP_JOBS = ("blur", "denoise", "edges", "upscale")
-COMPUTE_JOBS = ("matmul", "mergesort", "mandelbrot", "raytrace")
+COMPUTE_JOBS = ("matmul", "nqueens", "collatz", "mergesort", "mandelbrot", "raytrace")
 JOB_TYPES = BATCH_JOBS + STRIP_JOBS + ("sort",) + COMPUTE_JOBS
 
 RECORD_SIZE = 100                         # TeraSort record: 10-byte key + 90-byte value
@@ -73,6 +73,8 @@ DEFAULTS = {
     "upscale": {"chunks": 16},
     "sort": {"records": 1_000_000, "chunks": 24},      # 100 MB of records
     "matmul": {"n": 800, "chunks": 40, "seed": 0},
+    "nqueens": {"board": 15, "chunks": 40},                 # 2,279,184 solutions
+    "collatz": {"limit": 5_000_000, "chunks": 40},
     "mergesort": {"count": 5_000_000, "chunks": 20},
     "mandelbrot": {"width": 2400, "height": 1500, "max_iter": 1000, "chunks": 50},
     "raytrace": {"width": 1280, "height": 800, "samples": 2, "chunks": 40},
@@ -87,6 +89,8 @@ DESCRIPTIONS = {
     "upscale": "Upscale one image 2x",
     "sort": "Sort 1 million records",
     "matmul": "Multiply two 800 x 800 matrices",
+    "nqueens": "Count the 15-Queens solutions",
+    "collatz": "Longest Collatz chain below 5 million",
     "mergesort": "Merge sort 5 million numbers",
     "mandelbrot": "Render a Mandelbrot fractal",
     "raytrace": "Ray-trace a 3D scene",
@@ -97,7 +101,7 @@ def output_ext(job_type):
     """File type of a job's output: a ZIP of photos, one PNG, or the sorted records."""
     if job_type == "sort":
         return "sorted"
-    if job_type == "mergesort":
+    if job_type in ("mergesort", "nqueens", "collatz"):
         return None                               # the answer is the summary, no file
     return "zip" if job_type in BATCH_JOBS else "png"
 
@@ -277,6 +281,27 @@ def _split_compute(job_type, opts):
                  "name": "merge sort chunk %d/%d" % (i + 1, len(parts)), "params": {"count": hi - lo}}
                 for i, (lo, hi) in enumerate(parts)]
 
+    if job_type == "nqueens":
+        from compute.tasks import queens_prefixes
+        n = int(opts["board"])
+        if not 4 <= n <= 17:
+            raise ValueError("board size must be 4 to 17")
+        parts = _ranges(len(queens_prefixes(n)), chunks)
+        ids = _ids("nq", len(parts))
+        return [{"task_id": ids[i], "task_type": "nqueens", "payload": b"",
+                 "name": "%d-queens openings %d-%d" % (n, lo, hi - 1),
+                 "params": {"n": n, "start": lo, "end": hi}} for i, (lo, hi) in enumerate(parts)]
+
+    if job_type == "collatz":
+        limit = int(opts["limit"])
+        if limit < 2:
+            raise ValueError("limit must be at least 2")
+        parts = _ranges(limit - 1, chunks)        # starting numbers 1 .. limit-1
+        ids = _ids("co", len(parts))
+        return [{"task_id": ids[i], "task_type": "collatz", "payload": b"",
+                 "name": "collatz %d-%d" % (lo + 1, hi),
+                 "params": {"lo": lo + 1, "hi": hi + 1}} for i, (lo, hi) in enumerate(parts)]
+
     if job_type == "matmul":
         n = int(opts["n"])
         if n < 1:
@@ -349,6 +374,24 @@ def merge(job_type, tasks, results):
                 # as text: 64-bit numbers lose digits in the browser's JavaScript numbers
                 "smallest": str(merged[0]), "largest": str(merged[-1]), "median": str(merged[len(merged) // 2]),
                 "checksum": hashlib.sha256(merged.tobytes()).hexdigest()[:16]}, None
+
+    if job_type == "nqueens":
+        import json
+        from compute.tasks import QUEENS_KNOWN
+        n = tasks[0]["params"]["n"]
+        total = sum(json.loads(part)["solutions"] for part in parts)
+        answer = {"board": "%dx%d" % (n, n), "solutions": total}
+        if n in QUEENS_KNOWN:
+            answer["matches_known_value"] = total == QUEENS_KNOWN[n]
+        return answer, None
+
+    if job_type == "collatz":
+        import json
+        found = [json.loads(part) for part in parts]
+        # longest chain wins; on a tie the smallest starting number
+        best = min(found, key=lambda f: (-f["length"], f["best"]))
+        return {"limit": tasks[-1]["params"]["hi"], "start_number": best["best"],
+                "chain_steps": best["length"]}, None
 
     if job_type == "matmul":
         import json
