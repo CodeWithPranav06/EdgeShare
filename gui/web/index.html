@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>EdgeShare — Compute at the Edge</title>
+<title>EdgeShare — Coordinator</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Italiana&family=Outfit:wght@300;400;600&family=Playfair+Display:ital,wght@1,500&display=swap');
 
@@ -80,6 +80,8 @@ body {
     pointer-events: auto;
     padding: 20px 0;
 }
+.role-badge { margin-left: 14px; padding: 3px 12px; border-radius: 99px; font-size: 11px; letter-spacing: 3px;
+    background: rgba(70,217,124,.15); color: #46d97c; border: 1px solid rgba(70,217,124,.4); }
 .brand { font-size: 14px; font-weight: 600; letter-spacing: 5px; text-transform: uppercase; }
 .header-nav { display: flex; align-items: center; gap: 24px; }
 .nav-link {
@@ -405,7 +407,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
 
 <div class="cinematic-container">
   <div class="main-header">
-    <div class="brand">EdgeShare</div>
+    <div class="brand">EdgeShare<span class="role-badge" id="role-badge" title="This laptop is running the coordinator">Coordinator</span></div>
     <nav class="header-nav">
       <a href="#overview" class="nav-link">Overview</a>
       <span class="nav-dot"></span>
@@ -694,11 +696,37 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
             } catch (err) {
                 ES.online = false;
                 if (!ES.state) demo = true;          // never reached a coordinator: show the demo
+                else findNewCoordinator();           // it was live before: it died, so look for the successor
             }
         }
         if (demo) { applyState(demoState()); ES.online = true; }
         renderPill();
         setTimeout(poll, POLL_MS);
+    }
+
+    // Coordinator failover: the workers elect the first laptop in the succession list. This page
+    // remembers that list from the last good state, probes those laptops while the coordinator is
+    // down, and jumps to the first one whose coordinator dashboard answers.
+    let probing = false;
+    async function findNewCoordinator() {
+        const c = (ES.state && ES.state.coordinator) || {};
+        if (probing || demo || !(c.successors || []).length) return;
+        probing = true;
+        try {
+            for (const s of c.successors) {
+                if (!s.host) continue;
+                const url = 'http://' + s.host + ':' + (c.web_port || 8080);
+                const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 1500);
+                try {
+                    // no-cors: we only need to know that something answers, not read it
+                    await fetch(url + '/api/role', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+                    clearTimeout(timer);
+                    toast('Coordinator changed: ' + s.worker_id + ' is now the coordinator. Opening its dashboard…', true);
+                    setTimeout(() => { window.location.href = url + '/'; }, 800);
+                    return;
+                } catch (err) { clearTimeout(timer); }
+            }
+        } finally { probing = false; }
     }
 
     function signal(id) {
@@ -711,6 +739,9 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
 
     function applyState(state) {
         ES.state = state;
+        const role = (state.coordinator && state.coordinator.role) || 'coordinator';
+        $('role-badge').textContent = role.charAt(0).toUpperCase() + role.slice(1);
+        document.title = 'EdgeShare — ' + $('role-badge').textContent;
         ES.order = state.workers.map(w => w.worker_id);
         state.workers.forEach(w => {
             const s = signal(w.worker_id);

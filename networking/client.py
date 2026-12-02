@@ -42,6 +42,7 @@ class WorkerSession:
         self.send_lock = threading.Lock()     # heartbeats and results share the socket
         self.stopped = threading.Event()
         self.successors = []                  # who takes over if the coordinator dies
+        self.on_successors = None             # called with the new list (feeds the worker page)
         self.replica = replica if replica is not None else {}   # task_id -> task copy
         self.registered = False
         self.busy = False                     # running a task (not reading the socket)
@@ -51,6 +52,8 @@ class WorkerSession:
         self.last_heard = time.monotonic()
         if isinstance(header.get("successors"), list):
             self.successors = header["successors"]
+            if self.on_successors:
+                self.on_successors(self.successors)
 
     def send(self, header, payload=b""):
         with self.send_lock:
@@ -178,12 +181,18 @@ class WorkerSession:
 
 
 def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=True,
-                failover=True, stop=None):
+                failover=True, stop=None, web=False, web_port=config.WORKER_WEB_PORT, role=None):
     """Run tasks for the coordinator at host:port. With failover, take over or follow a
     new coordinator if this one stays unreachable for config.FAILOVER_AFTER_S."""
     from networking import failover as fo
 
     worker_id = worker_id or default_worker_id()
+    from gui.worker_web import WorkerRole, start_worker_dashboard
+    role = role or WorkerRole(worker_id, port)
+    page = None
+    if web:                                   # the "Worker" page; it follows failovers
+        page, message = start_worker_dashboard(role, web_port)
+        print(f"[worker] worker dashboard: {message}")
     successors = []
     replica = {}                              # coordinator's unfinished tasks, if we are next
     lost_since = None
@@ -196,12 +205,15 @@ def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=Tr
                     sock.settimeout(None)
                     print(f"[worker] connected to {host}:{port}")
                     session = WorkerSession(sock, worker_id, replica=replica)
+                    session.on_successors = role.set_successors
+                    role.connected_to(host, port)
                     session.run()
             except RegistrationRefused as exc:
                 print(f"[worker] registration refused: {exc}")
             except (OSError, ConnectionError, ValueError) as exc:
                 print(f"[worker] connection lost: {exc}")
 
+            role.disconnected()
             if session is not None and session.registered:
                 successors = session.successors or successors
                 lost_since = None
@@ -220,7 +232,13 @@ def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=Tr
                     web_port = None
                     if new_local is not None and getattr(new_local, "web_server", None):
                         web_port = new_local.web_server.server_address[1]
-                    fo.open_dashboard(new_host, web_port)
+                    # A tab on the worker page already follows the change by itself, so
+                    # only open a new browser tab when nobody is looking at it.
+                    url = fo.open_dashboard(new_host, web_port, open_browser=not role.viewer_active())
+                    if new_local is not None:
+                        role.promoted(url)
+                    else:
+                        role.following(new_host, url)
                     continue
                 print("[worker] no successor found; still trying the old coordinator")
                 lost_since = time.monotonic()
@@ -229,6 +247,8 @@ def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=Tr
     finally:
         if local is not None:
             local.close()
+        if page is not None:
+            page.shutdown()
 
 
 if __name__ == "__main__":

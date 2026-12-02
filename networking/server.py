@@ -368,6 +368,7 @@ def start_server(host=config.COORDINATOR_HOST,
     registry = registry if registry is not None else {}
     coordinator = coordinator if coordinator is not None else TaskCoordinator()
     lock = threading.RLock()
+    coordinator.successors_fn = lambda: succession(registry, lock)   # shown on the web dashboard
     stop = stop if stop is not None else threading.Event()
     stopped = threading.Event()           # also stops helpers if we exit on an error
 
