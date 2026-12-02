@@ -108,3 +108,30 @@ def test_workers_elect_new_coordinator(fast, monkeypatch, tmp_path):
         stop_workers.set()
         for local in taken_over:
             local.close()
+
+
+def test_open_dashboard_opens_browser_at_new_coordinator(monkeypatch):
+    import webbrowser
+    opened = []
+    monkeypatch.setattr(config, "OPEN_DASHBOARD_ON_FAILOVER", True)
+    monkeypatch.setattr(webbrowser, "open", lambda url, new=0: opened.append(url))
+    assert failover.open_dashboard("192.168.1.21") == "http://192.168.1.21:%d" % config.WEB_PORT
+    assert opened == ["http://192.168.1.21:%d" % config.WEB_PORT]
+
+
+def test_open_dashboard_uses_own_address_when_we_took_over(monkeypatch):
+    import webbrowser
+    opened = []
+    monkeypatch.setattr(config, "OPEN_DASHBOARD_ON_FAILOVER", True)
+    monkeypatch.setattr(webbrowser, "open", lambda url, new=0: opened.append(url))
+    monkeypatch.setattr("networking.discovery.local_ip", lambda: "10.0.0.7")
+    assert failover.open_dashboard("127.0.0.1", 8123) == "http://10.0.0.7:8123"
+    assert opened == ["http://10.0.0.7:8123"]
+
+
+def test_open_dashboard_survives_missing_browser(monkeypatch):
+    import webbrowser
+    monkeypatch.setattr(config, "OPEN_DASHBOARD_ON_FAILOVER", True)
+    def boom(*a, **k): raise RuntimeError("no browser")
+    monkeypatch.setattr(webbrowser, "open", boom)
+    assert failover.open_dashboard("192.168.1.21").startswith("http://")
