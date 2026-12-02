@@ -127,6 +127,25 @@ def become_coordinator(port, tasks=(), **kwargs):
     return local
 
 
+def open_dashboard(host, web_port=None):
+    """Open the new coordinator's web dashboard in this laptop's browser.
+    host "127.0.0.1" means we are the new coordinator, so use our own LAN address.
+    Never raises: a laptop without a browser just prints the address."""
+    from networking.discovery import local_ip
+    if host in ("127.0.0.1", "localhost"):
+        host = local_ip()
+    url = "http://%s:%d" % (host, web_port or config.WEB_PORT)
+    _log(f"[failover] dashboard: {url}")
+    if not config.OPEN_DASHBOARD_ON_FAILOVER:
+        return url
+    try:
+        import webbrowser
+        webbrowser.open(url, new=2)
+    except Exception as exc:                  # no browser, headless, ...
+        _log(f"[failover] could not open the browser ({exc}); open {url} yourself")
+    return url
+
+
 def reachable(host, port, wait_s):
     """True if something accepts TCP connections at host:port within wait_s seconds."""
     deadline = time.monotonic() + wait_s

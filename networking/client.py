@@ -217,6 +217,10 @@ def worker_loop(host, port=config.COORDINATOR_PORT, worker_id=None, reconnect=Tr
                 replica.clear()
                 if new_host is not None:
                     host, local, lost_since = new_host, new_local, None
+                    web_port = None
+                    if new_local is not None and getattr(new_local, "web_server", None):
+                        web_port = new_local.web_server.server_address[1]
+                    fo.open_dashboard(new_host, web_port)
                     continue
                 print("[worker] no successor found; still trying the old coordinator")
                 lost_since = time.monotonic()
