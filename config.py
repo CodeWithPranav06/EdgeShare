@@ -23,7 +23,7 @@ MAX_PAYLOAD_BYTES = 200 * 1024 * 1024   # reject payloads larger than 200 MB
 
 # Checkpoints: a long task sends its progress this often, so a replacement worker
 # can continue from there instead of starting the task again.
-CHECKPOINT_EVERY_S = 1.0
+CHECKPOINT_EVERY_S = 0.2
 
 # Coordinator failover: if the coordinator is gone, the workers pick a new one.
 COORDINATOR_SILENCE_S = 6         # worker treats the coordinator as dead after this much silence

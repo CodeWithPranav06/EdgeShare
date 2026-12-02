@@ -106,8 +106,8 @@ is also saved in `output/` when run from a terminal.
 | `raytrace` | a 1280×800 3D scene cut into 40 bands of rows | ray-trace one band: spheres, checkered floor, shadows, mirror reflections, 4 rays per pixel | **very heavy** (~32 s), no data sent | PNG |
 | `mandelbrot` | a 2400×1500 fractal cut into 50 bands | compute up to 1000 iterations per pixel for one band | **heavy** (~26 s), no data sent | PNG |
 | `matmul` | C = A × B for 800×800 matrices, 40 blocks of 20 rows | compute 20 rows of C (A and B are rebuilt from a seed, so nothing is sent); **checkpointed** | **heavy** (~27 s) | heatmap PNG of C |
-| `nqueens` | the 15-Queens puzzle: all legal openings of the first 3 rows cut into 40 slices | count the solutions each opening leads to; no data sent; **checkpointed** | **heavy** (~42 s) | summary (2,279,184 solutions, checked against the known value) |
-| `collatz` | starting numbers 1 to 5 million cut into 40 ranges | find the number with the longest 3n+1 chain in one range; no data sent; **checkpointed** | **heavy** (~41 s) | summary (start 3,732,423, 596 steps) |
+| `nqueens` | the 15-Queens puzzle: all legal openings of the first 3 rows cut into 16 slices | count the solutions each opening leads to; no data sent; **checkpointed** | **heavy** (~42 s) | summary (2,279,184 solutions, checked against the known value) |
+| `collatz` | starting numbers 1 to 5 million cut into 16 ranges | find the number with the longest 3n+1 chain in one range; no data sent; **checkpointed** | **heavy** (~41 s) | summary (start 3,732,423, 596 steps) |
 | `mergesort` | 5 million numbers cut into 20 chunks | merge sort one chunk (the algorithm written out); the coordinator k-way merges the sorted chunks | **heavy** (~11 s), 40 MB of data | summary |
 
 Timings are from a 2-core laptop; yours will differ. Strip jobs send each strip with a few extra rows
