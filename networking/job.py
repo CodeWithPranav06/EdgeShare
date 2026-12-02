@@ -186,6 +186,15 @@ def main(argv=None):
     parser.add_argument("--no-verify", action="store_true", help="skip the single-laptop check")
     args = parser.parse_args(argv)
 
+    try:                                          # fail fast with a clear hint, not N refused tasks
+        socket.create_connection((args.host, args.port), timeout=3).close()
+    except OSError as exc:
+        print("Cannot reach a coordinator at %s:%d (%s).\n"
+              "  - Is the coordinator running? Start it with: python main.py coordinator\n"
+              "  - Started with --port? Give the job the same --port.\n"
+              "  - Did another laptop take over (failover)? Use --host <its IP>."
+              % (args.host, args.port, exc))
+        return 2
     options = job_options(args)
     ok = True
     for job_type in (jobs.JOB_TYPES if args.job == "all" else (args.job,)):

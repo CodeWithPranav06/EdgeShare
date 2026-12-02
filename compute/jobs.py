@@ -72,9 +72,9 @@ DEFAULTS = {
     "edges": {"chunks": 16},
     "upscale": {"chunks": 16},
     "sort": {"records": 1_000_000, "chunks": 24},      # 100 MB of records
-    "matmul": {"n": 800, "chunks": 40, "seed": 0},
-    "nqueens": {"board": 15, "chunks": 16},                 # 2,279,184 solutions
-    "collatz": {"limit": 5_000_000, "chunks": 16},
+    "matmul": {"n": 800, "chunks": 16, "seed": 0},       # 50 rows/task: checkpoints stay under the header limit
+    "nqueens": {"board": 15, "chunks": 4},     # 2,279,184 solutions; ~10 s per task, time to stop a worker mid-task
+    "collatz": {"limit": 5_000_000, "chunks": 4},     # ~10 s per task
     "mergesort": {"count": 5_000_000, "chunks": 20},
     "mandelbrot": {"width": 2400, "height": 1500, "max_iter": 1000, "chunks": 50},
     "raytrace": {"width": 1280, "height": 800, "samples": 2, "chunks": 40},
