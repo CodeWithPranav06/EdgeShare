@@ -13,26 +13,23 @@ Three kinds of job:
   batch jobs  - many photos, ONE TASK PER PHOTO. Output: a ZIP of the processed photos.
   strip jobs  - ONE BIG IMAGE cut into horizontal strips, one task per strip. The
                 strips are glued back together. Output: one PNG.
-  compute     - matmul, mergesort, mandelbrot, raytrace: heavy pure-Python computing,
-                little or no data per task (see below).
-  sort        - TeraSort: millions of 100-byte records with a 10-byte key. The coordinator
-                samples the keys and cuts the key space into ranges (one task per range),
-                each worker sorts its range, and the sorted ranges are simply joined in
-                order. Output: the sorted file (records.sorted).
+  compute     - matmul, nqueens, collatz, mergesort, mandelbrot, raytrace: heavy
+                pure-Python computing, little or no data per task (see below).
 
 | job      | kind  | what one task does                                     | per-task work |
 |----------|-------|--------------------------------------------------------|---------------|
 | resize   | batch | resize one photo to fit max_side (Lanczos)             | light         |
-| enhance  | batch | denoise + contrast + colour + sharpen one photo        | heavy         |
 | blur     | strip | Gaussian blur of one strip                             | light         |
-| denoise  | strip | median-filter noise removal on one strip               | heavy         |
-| edges    | strip | edge detection on one strip                            | light         |
 | upscale  | strip | enlarge one strip 2x (Lanczos) and sharpen it          | medium        |
-| sort     | sort  | sort the records whose keys fall in one key range      | light, much data |
 | matmul   | compute | rows of C = A x B (800 x 800), A and B rebuilt from a seed | heavy, checkpointed |
+| nqueens  | compute | count N-Queens solutions for a slice of opening placements | heavy, checkpointed |
+| collatz  | compute | longest Collatz chain among a range of starting numbers | heavy, checkpointed |
 | mergesort| compute | merge sort one chunk of 5 M integers; chunks k-way merged | heavy          |
 | mandelbrot| compute | render a band of rows of a 2400 x 1500 fractal         | heavy          |
 | raytrace | compute | ray-trace a band of rows of a 3D scene (4 rays/pixel)  | very heavy     |
+
+(The enhance and sort task types still exist in compute/tasks.py for the benchmark
+experiments, but they are no longer dashboard / `main.py job` jobs.)
 
 Without your own pictures, realistic test photos are generated (fixed seed, so the same
 every time). The default sizes are chosen so the heavy jobs take tens of seconds on one
@@ -46,19 +43,16 @@ import uuid
 import zipfile
 from pathlib import Path
 
-import bisect
-
 from PIL import Image, ImageDraw, ImageFilter
 
-from compute.tasks import FILTERS, UPSCALE_FACTOR, strip_overlap
+from compute.tasks import UPSCALE_FACTOR, strip_overlap
 
-BATCH_JOBS = ("resize", "enhance")
-STRIP_JOBS = ("blur", "denoise", "edges", "upscale")
+BATCH_JOBS = ("resize",)
+STRIP_JOBS = ("blur", "upscale")
 COMPUTE_JOBS = ("matmul", "nqueens", "collatz", "mergesort", "mandelbrot", "raytrace")
-JOB_TYPES = BATCH_JOBS + STRIP_JOBS + ("sort",) + COMPUTE_JOBS
+JOB_TYPES = BATCH_JOBS + STRIP_JOBS + COMPUTE_JOBS
 
-RECORD_SIZE = 100                         # TeraSort record: 10-byte key + 90-byte value
-KEY_SIZE = 10
+RECORD_SIZE = 100                         # benchmark sort record: 10-byte key + 90-byte value
 
 SAMPLE_PHOTO_SIZE = (3000, 2000)          # 6 megapixels, like a phone photo
 SAMPLE_BIG_IMAGE_SIZE = (6000, 4000)      # 24 megapixels, for strip jobs
@@ -66,12 +60,8 @@ SAMPLE_UPSCALE_SIZE = (3000, 2000)        # becomes 6000 x 4000
 
 DEFAULTS = {
     "resize": {"photos": 16, "max_side": 1280},
-    "enhance": {"photos": 16},
     "blur": {"radius": 20, "chunks": 16},
-    "denoise": {"size": 5, "chunks": 24},
-    "edges": {"chunks": 16},
     "upscale": {"chunks": 16},
-    "sort": {"records": 1_000_000, "chunks": 24},      # 100 MB of records
     "matmul": {"n": 800, "chunks": 16, "seed": 0},       # 50 rows/task: checkpoints stay under the header limit
     "nqueens": {"board": 15, "chunks": 4},     # 2,279,184 solutions; ~10 s per task, time to stop a worker mid-task
     "collatz": {"limit": 5_000_000, "chunks": 4},     # ~10 s per task
@@ -82,12 +72,8 @@ DEFAULTS = {
 
 DESCRIPTIONS = {
     "resize": "Resize a batch of photos",
-    "enhance": "Auto-enhance a batch of photos",
     "blur": "Blur one big image",
-    "denoise": "Remove noise from one big image",
-    "edges": "Find edges in one big image",
     "upscale": "Upscale one image 2x",
-    "sort": "Sort 1 million records",
     "matmul": "Multiply two 800 x 800 matrices",
     "nqueens": "Count the 15-Queens solutions",
     "collatz": "Longest Collatz chain below 5 million",
@@ -99,8 +85,6 @@ DESCRIPTIONS = {
 
 def output_ext(job_type):
     """File type of a job's output: a ZIP of photos, one PNG, or the sorted records."""
-    if job_type == "sort":
-        return "sorted"
     if job_type in ("mergesort", "nqueens", "collatz"):
         return None                               # the answer is the summary, no file
     return "zip" if job_type in BATCH_JOBS else "png"
@@ -161,7 +145,7 @@ def sample_photos(count, width=SAMPLE_PHOTO_SIZE[0], height=SAMPLE_PHOTO_SIZE[1]
 
 
 def sample_records(count, seed=11):
-    """`count` random TeraSort records (RECORD_SIZE bytes each) as one bytes object."""
+    """`count` random 100-byte records as one bytes object (used by the benchmark sort task)."""
     return random.Random(seed).randbytes(count * RECORD_SIZE)
 
 
@@ -179,7 +163,7 @@ def split(job_type, **options):
     batch jobs : photos=[(name, bytes)] (default: generated), or photos=<count> generated;
                  resize also takes max_side.
     strip jobs : image=<bytes> (default: generated), chunks=<number of strips>;
-                 blur takes radius, denoise takes size (odd, 3..9).
+                 blur takes radius.
     """
     if job_type not in DEFAULTS:
         raise ValueError("unknown job type: %s (choose from %s)" % (job_type, ", ".join(JOB_TYPES)))
@@ -196,14 +180,10 @@ def split(job_type, **options):
         return [{"task_id": ids[i], "task_type": job_type, "payload": data, "name": name,
                  "params": dict(params)} for i, (name, data) in enumerate(photos)]
 
-    if job_type == "sort":
-        return _split_sort(opts)
     if job_type in COMPUTE_JOBS:
         return _split_compute(job_type, opts)
 
     # strip jobs
-    if job_type == "denoise" and int(opts["size"]) not in (3, 5, 7, 9):
-        raise ValueError("denoise size must be 3, 5, 7 or 9")
     data = opts.get("image")
     if data is None:
         data = sample_image(*(SAMPLE_UPSCALE_SIZE if job_type == "upscale" else SAMPLE_BIG_IMAGE_SIZE))
@@ -217,8 +197,6 @@ def split(job_type, **options):
         extra = {"filter": job_type}
         if job_type == "blur":
             extra["radius"] = float(opts["radius"])
-        if job_type == "denoise":
-            extra["size"] = int(opts["size"])
     overlap = strip_overlap(kind, extra.get("radius", 0), extra.get("size", 0))
 
     parts = _ranges(height, int(opts["chunks"]))
@@ -232,32 +210,6 @@ def split(job_type, **options):
                       "name": "%s strip %d/%d" % (job_type, i + 1, len(parts)),
                       "params": dict(extra, width=width, height=height, top=top, bottom=bottom, y0=y0)})
     return tasks
-
-
-def _split_sort(opts):
-    """Range-partition the records (sample sort): every key in task i is smaller than every
-    key in task i+1, so the sorted tasks only need to be joined, not merged."""
-    data = opts.get("data")
-    if data is None:
-        data = sample_records(int(opts["records"]))
-    if len(data) % RECORD_SIZE:
-        raise ValueError("sort data must be whole %d-byte records" % RECORD_SIZE)
-    count = len(data) // RECORD_SIZE
-    if count == 0:
-        raise ValueError("no records to sort")
-    chunks = max(1, min(int(opts["chunks"]), count))
-    # pick chunks-1 splitter keys from a sample of the data
-    rnd = random.Random(1)
-    sample = sorted(data[i * RECORD_SIZE:i * RECORD_SIZE + KEY_SIZE]
-                    for i in (rnd.randrange(count) for _ in range(min(count, 100 * chunks))))
-    splitters = [sample[len(sample) * k // chunks] for k in range(1, chunks)]
-    buckets = [[] for _ in range(chunks)]
-    for i in range(0, len(data), RECORD_SIZE):
-        buckets[bisect.bisect_right(splitters, data[i:i + KEY_SIZE])].append(data[i:i + RECORD_SIZE])
-    ids = _ids("so", chunks)
-    return [{"task_id": ids[i], "task_type": "sort", "payload": b"".join(bucket),
-             "name": "sort range %d/%d" % (i + 1, chunks), "params": {"record_size": RECORD_SIZE}}
-            for i, bucket in enumerate(buckets)]
 
 
 def sample_numbers(count, seed=13):
@@ -417,14 +369,6 @@ def merge(job_type, tasks, results):
             answer["rays"] = first["width"] * first["height"] * first["samples"] ** 2
         return answer, out.getvalue()
 
-    if job_type == "sort":
-        data = b"".join(parts)                     # ranges are already in key order
-        keys_in_order = all(data[i:i + KEY_SIZE] <= data[i + RECORD_SIZE:i + RECORD_SIZE + KEY_SIZE]
-                            for i in range(0, len(data) - RECORD_SIZE, RECORD_SIZE))
-        return {"records": len(data) // RECORD_SIZE, "megabytes": round(len(data) / 1e6, 1),
-                "sorted": keys_in_order,
-                "checksum": hashlib.sha256(data).hexdigest()[:16]}, data
-
     if job_type in BATCH_JOBS:
         images = [Image.open(io.BytesIO(p)) for p in parts]
         out = io.BytesIO()
@@ -445,11 +389,7 @@ def merge(job_type, tasks, results):
     answer = {"size": "%dx%d" % canvas.size, "strips": len(tasks), "checksum": _pixels_digest([canvas])}
     if job_type == "blur":
         answer["radius"] = first["radius"]
-    if job_type == "denoise":
-        answer["filter_size"] = first["size"]
     if job_type == "upscale":
         answer["from"] = "%dx%d" % (first["width"], first["height"])
     return answer, out.getvalue()
 
-
-assert set(FILTERS) <= set(STRIP_JOBS)

@@ -1,13 +1,8 @@
 """Run a whole job on the workers: split it, submit every task, merge the answers.
 
-    python main.py job enhance                          # auto-enhance 16 generated photos (heavy)
-    python main.py job enhance --images my_photos/      # ... or your own folder of photos
     python main.py job resize --images my_photos/ --max-side 1920
-    python main.py job denoise                          # remove noise from a 24 MP image (heavy)
     python main.py job blur --image big.jpg --radius 30
-    python main.py job edges --image big.jpg
     python main.py job upscale --image photo.jpg        # 2x larger
-    python main.py job sort --records 2000000           # TeraSort-style sort of 2 M records
     python main.py job matmul --n 800                   # C = A x B, rows shared out (checkpointed)
     python main.py job mergesort --count 4000000        # distributed merge sort of 4 M numbers
     python main.py job nqueens --board 14               # count the 14-Queens solutions (checkpointed)
@@ -143,7 +138,7 @@ def save_output(job_type, summary, out_dir):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             archive.extractall(folder)
         return folder
-    path = out_dir / ("%s.%s" % ("records" if job_type == "sort" else job_type, ext))
+    path = out_dir / ("%s.%s" % (job_type, ext))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
@@ -154,8 +149,7 @@ def job_options(args):
     photos = jobs.load_photos(args.images) if args.images else args.photos
     return {"chunks": args.chunks, "photos": photos, "max_side": args.max_side,
             "image": Path(args.image).read_bytes() if args.image else None,
-            "radius": args.radius, "size": args.size, "records": args.records,
-            "data": Path(args.data).read_bytes() if args.data else None,
+            "radius": args.radius,
             "n": args.n, "board": args.board, "count": args.count, "limit": args.limit, "width": args.width, "height": args.height,
             "max_iter": args.iterations, "samples": args.samples}
 
@@ -165,15 +159,12 @@ def main(argv=None):
     parser.add_argument("job", choices=jobs.JOB_TYPES + ("all",))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=config.COORDINATOR_PORT)
-    parser.add_argument("--chunks", type=int, help="strip/sort jobs: number of tasks to split into")
-    parser.add_argument("--images", help="resize/enhance: a photo or a folder of photos (default: generated)")
-    parser.add_argument("--photos", type=int, help="resize/enhance: how many photos to generate (default 16)")
+    parser.add_argument("--chunks", type=int, help="number of tasks to split into")
+    parser.add_argument("--images", help="resize: a photo or a folder of photos (default: generated)")
+    parser.add_argument("--photos", type=int, help="resize: how many photos to generate (default 16)")
     parser.add_argument("--max-side", type=int, help="resize: longest side in pixels (default 1280)")
-    parser.add_argument("--image", help="blur/denoise/edges/upscale: one image (default: generated)")
+    parser.add_argument("--image", help="blur/upscale: one image (default: generated)")
     parser.add_argument("--radius", type=float, help="blur: blur radius in pixels (default 20)")
-    parser.add_argument("--size", type=int, choices=(3, 5, 7, 9), help="denoise: filter size (default 5)")
-    parser.add_argument("--records", type=int, help="sort: number of 100-byte records (default 1,000,000)")
-    parser.add_argument("--data", help="sort: a file of 100-byte records (default: generated)")
     parser.add_argument("--n", type=int, help="matmul: matrix size n x n (default 800)")
     parser.add_argument("--board", type=int, help="nqueens: board size (4 to 17, default 15)")
     parser.add_argument("--limit", type=int, help="collatz: starting numbers below this (default 5,000,000)")
