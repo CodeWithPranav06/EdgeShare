@@ -197,13 +197,37 @@ def test_disconnect_mid_task_requeues_to_another_worker():
     assert coordinator.worker_disconnected("W2")
     assert coordinator.task_state["T2"]["state"] == "pending"
     assert coordinator.complete_task("W1", "T1", b"1")
-    # Round-Robin continues the rotation over the live workers (W1, W3): it is W3's turn.
-    assert coordinator.next_task("W1") is None
+    # Round-Robin plans T2 for W3, but W3 is still busy with T3 and W1 is idle:
+    # the idle worker takes it instead of waiting.
+    assert coordinator.next_task("W1")["task_id"] == "T2"
     assert coordinator.complete_task("W3", "T3", b"3")
-    assert coordinator.next_task("W3")["task_id"] == "T2"
-    assert coordinator.complete_task("W3", "T2", b"2")
+    assert coordinator.next_task("W3") is None
+    assert coordinator.complete_task("W1", "T2", b"2")
     assert [r["result"] for r in coordinator.results_in_task_order()] == [b"1", b"2", b"3"]
-    assert coordinator.results["T2"]["worker_id"] == "W3"
+    assert coordinator.results["T2"]["worker_id"] == "W1"
+
+
+def test_idle_worker_is_never_left_waiting_behind_a_stronger_one():
+    """resource_weighted may plan every task for the strongest laptop; the weaker one
+    must still work in parallel instead of waiting until the strong one leaves."""
+    coordinator = TaskCoordinator("resource_weighted")
+    coordinator.register_worker("win", status(cpu_count=8, cpu_percent=5, free_ram_mb=9000))
+    coordinator.register_worker("mac", status(cpu_count=8, cpu_percent=30, free_ram_mb=1500))
+    coordinator.submit_tasks(tasks("T0", "T1", "T2", "T3"))
+    first = coordinator.next_task("win")["task_id"]
+    second = coordinator.next_task("mac")["task_id"]
+    assert first != second                               # both laptops busy at once
+    assert coordinator.next_task("mac") is None          # one task in flight per worker
+    assert coordinator.complete_task("mac", second, b"m")
+    assert coordinator.next_task("mac") is not None      # and it keeps going
+
+
+def test_unavailable_worker_does_not_take_waiting_tasks():
+    coordinator = make(workers=("W1", "W2"))
+    coordinator.heartbeat("W2", status(cpu_percent=99))
+    coordinator.submit_tasks(tasks("T1", "T2"))
+    assert coordinator.next_task("W1")["task_id"] == "T1"
+    assert coordinator.next_task("W2") is None           # overloaded: skipped while W1 is fine
 
 
 def test_worker_error_retries_then_gives_up():

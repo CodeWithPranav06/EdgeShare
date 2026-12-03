@@ -90,9 +90,14 @@ throughput, live speedup or queue), and 3D bars of the tasks each laptop finishe
 
 **Run a job** (buttons on the dashboard's **Tasks** screen, or from a terminal) splits one big job into
 tasks for the workers, merges the results, re-runs it on one laptop to check the answer is identical (pixel
-for pixel, or byte for byte for sorting), and prints the measured speedup. Each job gets a card with live
+for pixel, or number for number), and prints the measured speedup. Each job gets a card with live
 progress, the full result, a preview or download of the output, and the single-laptop check; the output
-is also saved in `output/` when run from a terminal.
+is also saved in `output/` when run from a terminal. Below the progress, three 3D windows show the job's
+**Input** (what it starts from), **How it is divided** (a 3D board with one block per task: the block
+takes the colour of the laptop running it and rises as the task progresses, plus the list of pieces and
+who ran each) and the **Output** (the answer, the single-laptop check and, for pictures, the image).
+
+All laptops work at the same time: a laptop that is free never waits while tasks are queued for a busy one.
 
 | Job | How it is split | One task | Heavy? | Output |
 |---|---|---|---|---|
