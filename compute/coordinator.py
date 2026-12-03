@@ -199,24 +199,44 @@ class TaskCoordinator:
                 )
 
             for task in queued:
-                task_id = task["task_id"]
-                if self.pending_assignments.get(task_id) != worker_id:
-                    continue
+                if self.pending_assignments.get(task["task_id"]) == worker_id:
+                    selected = self._assign(worker_id, task["task_id"])
+                    if selected is not None:
+                        return selected
 
-                selected = self.recovery.remove_queued_task(task_id)
-                if selected is None:
-                    continue
-
-                self.pending_assignments.pop(task_id, None)
-                self.recovery.assign_task(worker_id, selected)
-                self.assignments[task_id] = worker_id
-                state = self.task_state[task_id]
-                state["tried_by"].append(worker_id)
-                state.update(state="assigned", worker=worker_id,
-                             attempts=len(state["tried_by"]))
-                return selected
-
+            # Nothing planned for this worker, but tasks are waiting for a worker that is
+            # busy (or gone). An eligible worker never sits idle while work waits: it takes
+            # the last such task (the planned worker keeps the ones it will reach first).
+            if worker_id not in candidates:
+                return None
+            for task in reversed(queued):
+                owner = self.pending_assignments.get(task["task_id"])
+                if owner is None or owner not in candidates or \
+                        self._load_running(owner) >= config.MAX_TASKS_PER_WORKER:
+                    selected = self._assign(worker_id, task["task_id"])
+                    if selected is not None:
+                        if owner is not None and owner != worker_id:
+                            self._event("%s is idle: took %s from %s's queue"
+                                        % (worker_id, task["task_id"], owner))
+                        return selected
             return None
+
+    def _assign(self, worker_id, task_id):
+        """Give a queued task to a worker (caller holds the lock). None if already taken."""
+        selected = self.recovery.remove_queued_task(task_id)
+        if selected is None:
+            return None
+        self.pending_assignments.pop(task_id, None)
+        self.recovery.assign_task(worker_id, selected)
+        self.assignments[task_id] = worker_id
+        state = self.task_state[task_id]
+        state["tried_by"].append(worker_id)
+        state.update(state="assigned", worker=worker_id, attempts=len(state["tried_by"]))
+        return selected
+
+    def _load_running(self, worker_id):
+        """Tasks the worker is running right now (not counting ones only planned for it)."""
+        return len(self.recovery.worker_tasks.get(worker_id, []))
 
     def save_checkpoint(self, worker_id, task_id, checkpoint):
         """Keep a running task's progress, so a replacement worker can continue from it.

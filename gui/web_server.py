@@ -103,6 +103,13 @@ class WebDashboard:
         def started(tasks):
             with self.lock:
                 self.jobs[job_id].update(tasks=len(tasks), task_ids=[t["task_id"] for t in tasks])
+            try:
+                from compute.jobs import describe
+                plan = describe(job_type, tasks)
+            except Exception as exc:                  # a description must never break a job
+                plan = {"input": job_type, "split": "%d tasks" % len(tasks), "error": str(exc)}
+            with self.lock:
+                self.jobs[job_id]["plan"] = plan
 
         def progress(done, total):
             with self.lock:

@@ -83,6 +83,60 @@ DESCRIPTIONS = {
 }
 
 
+def describe(job_type, tasks):
+    """What a job starts from and how it was cut up, in words, for the dashboard:
+    {"input": ..., "split": ..., "piece": what one task does}."""
+    n = len(tasks)
+    first = tasks[0]["params"] if tasks else {}
+    data_mb = sum(len(t.get("payload") or b"") for t in tasks) / 1e6
+    sent = ("%.1f MB of data sent to the workers" % data_mb) if data_mb >= 0.05 else "no data sent: each worker rebuilds its piece"
+    if job_type == "resize":
+        return {"input": "%d photos (%.0f MB)" % (n, data_mb),
+                "split": "%d tasks: one photo each" % n,
+                "piece": "shrink one photo so its longest side is %d px" % first.get("max_side", 0),
+                "sent": sent}
+    if job_type in ("blur", "upscale"):
+        what = "Gaussian blur (radius %g)" % first.get("radius", 0) if job_type == "blur" else "enlarge 2x and sharpen"
+        return {"input": "one %dx%d image" % (first.get("width", 0), first.get("height", 0)),
+                "split": "%d horizontal strips, each with a few extra rows of overlap" % n,
+                "piece": "%s on one strip; the strips are glued back together" % what,
+                "sent": sent}
+    if job_type == "matmul":
+        size = first.get("n", 0)
+        return {"input": "two %dx%d matrices A and B (from seed %s)" % (size, size, first.get("seed")),
+                "split": "%d blocks of %d rows of C" % (n, first.get("row_end", 0) - first.get("row_start", 0)),
+                "piece": "compute its rows of C = A x B, in 20 checkpointed steps",
+                "sent": sent}
+    if job_type == "nqueens":
+        openings = tasks[-1]["params"]["end"] if tasks else 0
+        return {"input": "a %dx%d chess board: %s legal ways to place the first 3 queens"
+                         % (first.get("n", 0), first.get("n", 0), format(openings, ",")),
+                "split": "%d slices of those openings" % n,
+                "piece": "count every full solution its openings lead to, in 20 checkpointed steps",
+                "sent": sent}
+    if job_type == "collatz":
+        top = tasks[-1]["params"]["hi"] - 1 if tasks else 0
+        return {"input": "starting numbers 1 to %s" % format(top, ","),
+                "split": "%d ranges of about %s numbers" % (n, format((top + n - 1) // max(1, n), ",")),
+                "piece": "find the longest 3n+1 chain in its range, in 20 checkpointed steps",
+                "sent": sent}
+    if job_type == "mergesort":
+        total = sum(t["params"].get("count", 0) for t in tasks)
+        return {"input": "%s random 64-bit numbers" % format(total, ","),
+                "split": "%d chunks of about %s numbers" % (n, format(total // max(1, n), ",")),
+                "piece": "merge sort one chunk; the coordinator merges the sorted chunks",
+                "sent": sent}
+    if job_type in ("mandelbrot", "raytrace"):
+        rows = first.get("row_end", 0) - first.get("row_start", 0)
+        what = ("up to %s iterations per pixel" % first.get("max_iter") if job_type == "mandelbrot"
+                else "%d rays per pixel, shadows and reflections" % (first.get("samples", 1) ** 2))
+        return {"input": "a %dx%d picture (%s)" % (first.get("width", 0), first.get("height", 0), what),
+                "split": "%d bands of about %d rows" % (n, rows),
+                "piece": "render one band of rows; the bands are stacked into the picture",
+                "sent": sent}
+    return {"input": DESCRIPTIONS.get(job_type, job_type), "split": "%d tasks" % n, "piece": "", "sent": sent}
+
+
 def output_ext(job_type):
     """File type of a job's output: a ZIP of photos, one PNG, or the sorted records."""
     if job_type in ("mergesort", "nqueens", "collatz"):

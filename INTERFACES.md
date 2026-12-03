@@ -37,6 +37,10 @@ Agree on these before coding. To change one, tell the team first and update this
   time still rotate. Example, 6 tasks and 3 workers: T1→W1, T2→W2, T3→W3, T4→W1, T5→W2, T6→W3.
 - **resource_weighted**: weight = `cpu_count × (100 − cpu_percent) / 100 × free_ram_mb`; each task goes to
   the worker with the highest `weight / (load + 1)`, where load counts tasks it already has.
+- **No idle laptop while work waits.** A plan may give every task to the strongest laptop (resource_weighted
+  with few heavy tasks). If a worker asks for work, has nothing planned, and a queued task is planned for a
+  worker that is busy (or gone), it takes that task (the last one, so the planned worker keeps the ones it
+  reaches first). Unavailable workers (CPU, RAM, battery) still never take work while an eligible one is free.
 - Plans are redone when a worker joins, fails, or becomes (un)available. Status arrives with every
   heartbeat, and a worker without a heartbeat for `HEARTBEAT_TIMEOUT_S` is removed, so stale status is
   never used for long.

@@ -254,6 +254,40 @@ body {
 .jcard a { color: #ff8a3d; }
 .jcard .jimg { display: block; max-width: 100%; max-height: 260px; margin-top: 12px; border-radius: 6px; }
 .jcard .jtasks { margin-top: 10px; font-size: 11px; color: #9ca3af; }
+/* input -> split -> output: three tilted glass windows; the split is a 3D board of task blocks */
+.jflow { display: grid; grid-template-columns: 1fr 1.5fr 1fr; gap: 12px; margin-top: 14px; perspective: 1100px; }
+@media (max-width: 900px) { .jflow { grid-template-columns: 1fr; } .jwin { transform: none !important; } }
+.jwin { position: relative; border: 1px solid rgba(255,255,255,0.13); border-radius: 12px; padding: 30px 12px 12px;
+        background: linear-gradient(165deg, rgba(255,255,255,0.075), rgba(255,255,255,0.012));
+        box-shadow: 0 18px 40px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.10);
+        transform-style: preserve-3d; transition: transform .5s; font-size: 12px; color: #d1d5db; min-width: 0; }
+.jwin.in { transform: rotateY(9deg); transform-origin: right center; }
+.jwin.out { transform: rotateY(-9deg); transform-origin: left center; }
+.jwin:hover { transform: none; }
+.jwin h4 { position: absolute; top: 0; left: 0; right: 0; margin: 0; padding: 7px 12px; font-size: 9px; font-weight: 600;
+           letter-spacing: 2px; text-transform: uppercase; color: #ff8a3d; border-bottom: 1px solid rgba(255,255,255,0.08);
+           display: flex; gap: 6px; align-items: center; }
+.jwin h4::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #ff8a3d; box-shadow: 9px 0 0 #f2c14e, 18px 0 0 #46d97c; margin-right: 22px; }
+.jwin .big { font-size: 14px; color: #fff; line-height: 1.35; }
+.jwin .muted2 { color: #9ca3af; font-size: 11px; margin-top: 6px; line-height: 1.4; }
+.jboard { height: 150px; perspective: 560px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin: 6px 0 4px; }
+.jgrid { display: grid; gap: 7px; transform: rotateX(56deg) rotateZ(-38deg); transform-style: preserve-3d; }
+.jcell { position: relative; width: var(--s); height: var(--s); transform-style: preserve-3d; background: rgba(255,255,255,0.06);
+         outline: 1px solid rgba(255,255,255,0.08); }
+.jcell .t { position: absolute; inset: 0; background: var(--c); transform: translateZ(var(--h)); transition: transform .6s;
+            box-shadow: 0 0 10px var(--g); }
+.jcell .f { position: absolute; left: 0; bottom: 0; width: 100%; height: var(--h); background: var(--c); filter: brightness(0.55);
+            transform-origin: bottom; transform: rotateX(-90deg); transition: height .6s; }
+.jcell .r { position: absolute; right: 0; top: 0; height: 100%; width: var(--h); background: var(--c); filter: brightness(0.38);
+            transform-origin: right; transform: rotateY(90deg); transition: width .6s; }
+.jlegend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; }
+.jlegend i, .jpieces i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.jpieces { max-height: 118px; overflow: auto; margin-top: 8px; font-size: 11px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 6px; }
+.jpieces div { padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
+.jpieces span { display: block; }
+.jpieces .st { color: #9ca3af; padding-left: 14px; font-size: 10px; }
+.jwin .jimg { margin-top: 8px; max-height: 170px; }
+.jwin .ok { color: #46d97c; } .jwin .bad { color: #ff5a4f; }
 .jbar { display: inline-block; width: 70px; height: 4px; background: rgba(255, 255, 255, 0.1); vertical-align: middle; margin-right: 6px; }
 .jbar i { display: block; height: 100%; background: #ff8a3d; }
 .muted { color: #9ca3af; font-size: 13px; font-weight: 300; }
@@ -840,6 +874,60 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
         });
         return { c, perWorker, retries, resumed, total: mine.length };
     }
+    function jobFlow(j, s) {
+        const ids = j.task_ids && j.task_ids.length ? j.task_ids : s.tasks.filter(t => t.job === j.id).map(t => t.task_id);
+        const byId = {}; s.tasks.forEach(t => { byId[t.task_id] = t; });
+        const pieces = ids.map(id => byId[id] || { task_id: id, state: j.state === 'done' ? 'completed' : 'pending' });
+        const n = pieces.length || j.tasks || 0, plan = j.plan || {};
+        const size = n <= 4 ? 38 : n <= 9 ? 30 : n <= 20 ? 22 : n <= 50 ? 15 : 11;
+        const cols = Math.max(1, Math.min(10, Math.ceil(Math.sqrt(n * 1.6))));
+        const counts = {};
+        const cells = pieces.map(t => {
+            const done = t.state === 'completed', run = t.state === 'running' || t.state === 'assigned';
+            const colour = t.state === 'failed' ? '#ff5a4f' : t.worker && (done || run) ? ES.colourOf(t.worker) : 'rgba(255,255,255,0.22)';
+            const h = done ? 26 : run ? 3 + 23 * (t.progress || 0) : 1;
+            if (done && t.worker) counts[t.worker] = (counts[t.worker] || 0) + 1;
+            const tip = (t.name || t.task_id) + ' · ' + (t.worker || 'waiting') + ' · ' + t.state +
+                (run && t.progress ? ' ' + Math.round(100 * t.progress) + '%' : '');
+            return `<div class="jcell" title="${esc(tip)}" style="--c:${colour};--g:${done || run ? colour : 'transparent'};--h:${h.toFixed(1)}px">` +
+                   `<div class="f"></div><div class="r"></div><div class="t"></div></div>`;
+        }).join('');
+        const legend = Object.entries(counts).sort().map(([w, c]) =>
+            `<span><i style="background:${ES.colourOf(w)}"></i>${esc(w)} <b>${esc(c)}</b></span>`).join('') ||
+            '<span class="muted2" style="margin:0">blocks rise as the laptops finish them</span>';
+        const list = pieces.map(t => {
+            const run = t.state === 'running' || t.state === 'assigned';
+            const st = t.state === 'completed' ? (t.processing_s != null ? t.processing_s.toFixed(2) + 's' : 'done')
+                : run ? (t.progress ? Math.round(100 * t.progress) + '%' : t.state) : t.state;
+            return `<div><span><i style="background:${t.worker ? ES.colourOf(t.worker) : 'rgba(255,255,255,0.22)'}"></i>${esc(t.name || t.task_id)}</span>` +
+                   `<span class="st">${esc(t.worker || '–')} · ${esc(st)}${t.resumed_from != null ? ' ↻' : ''}</span></div>`;
+        }).join('');
+
+        let output;
+        if (j.state === 'done' && j.answer) {
+            output = `<div class="big">${jobAnswer(j)}</div>` +
+                (j.correct != null ? `<div class="muted2">${j.correct ? '<span class="ok">✓ identical</span> to the one-laptop answer' : '<span class="bad">✗ differs</span> from the one-laptop answer'}</div>` : '') +
+                (j.speedup != null ? `<div class="muted2">speedup <b style="color:${j.speedup >= 1 ? '#46d97c' : '#f2c14e'}">${esc(j.speedup.toFixed(2))}×</b> · ${esc(j.wall_s.toFixed(1))}s shared vs ${esc(j.single_laptop_s.toFixed(1))}s on one laptop</div>` : '') +
+                (j.has_output && !demo && j.output_ext === 'png'
+                    ? `<a href="/api/job/${encodeURIComponent(j.id)}.png" target="_blank"><img class="jimg" alt="job output" src="/api/job/${encodeURIComponent(j.id)}.png"></a>` : '');
+        } else if (j.state === 'failed') {
+            output = `<div class="err" style="color:#ffb4ad">${esc((j.errors || ['failed']).join('; '))}</div>`;
+        } else if (j.state === 'verifying') {
+            output = `<div class="big">all ${esc(n)} pieces are back</div><div class="muted2">merging them, then re-running on one laptop to check the answer…</div>`;
+        } else {
+            output = `<div class="big">${esc(j.done || 0)} of ${esc(n || '…')} pieces back</div><div class="muted2">the answer is assembled when every piece has returned</div>`;
+        }
+        return `<div class="jflow">` +
+            `<div class="jwin in"><h4>Input</h4><div class="big">${esc(plan.input || DEMO_INPUT[j.job] || (JOB_NAMES[j.job] || j.job))}</div>` +
+                (plan.sent ? `<div class="muted2">${esc(plan.sent)}</div>` : '') + `</div>` +
+            `<div class="jwin"><h4>How it is divided</h4><div class="big">${esc(plan.split || (n + ' tasks'))}</div>` +
+                `<div class="jboard"><div class="jgrid" style="grid-template-columns:repeat(${cols}, ${size}px);--s:${size}px">${cells}</div></div>` +
+                `<div class="jlegend">${legend}</div>` + (plan.piece ? `<div class="muted2">each piece: ${esc(plan.piece)}</div>` : '') +
+                `<div class="jpieces">${list}</div></div>` +
+            `<div class="jwin out"><h4>Output</h4>${output}</div></div>`;
+    }
+    const DEMO_INPUT = {};
+
     function renderJobs(s) {
         const jobs = (s.jobs || []).slice().reverse();
         if (!jobs.length) return;
@@ -857,7 +945,7 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
                 (st.retries ? `<span>retries <b>${esc(st.retries)}</b></span>` : '') +
                 (st.resumed ? `<span class="resumed">↻ ${esc(st.resumed)} resumed from checkpoint</span>` : '') +
                 (j.elapsed_s != null ? `<span>elapsed <b>${esc(Number(j.elapsed_s).toFixed(1))}s</b></span>` : '') +
-                `</div><div class="jtasks">tasks per laptop: ${workers}</div>`;
+                `</div><div class="jtasks">tasks per laptop: ${workers}</div>` + jobFlow(j, s);
             if (j.state === 'done' && j.answer) {
                 body += '<dl class="jres"><dt>Result</dt><dd><b>' + jobAnswer(j) + '</b></dd>' +
                     Object.entries(j.answer).map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${fmtVal(v)}</dd>`).join('') +
@@ -867,8 +955,6 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; font-weig
                     `<dt>Speedup</dt><dd>${j.speedup != null ? `<b style="color:${j.speedup >= 1 ? '#46d97c' : '#f2c14e'}">${esc(j.speedup.toFixed(2))}×</b>` +
                         (j.speedup < 1 ? ' (slower than one laptop: sharing the work costs more than it saves)' : '') : '–'}</dd>` +
                     `<dt>Same answer as one laptop</dt><dd>${j.correct == null ? '–' : j.correct ? '<span class="ok">✓ identical</span>' : '<span class="bad">✗ differs</span>'}</dd></dl>`;
-                if (j.has_output && !demo && j.output_ext === 'png')       // big-image jobs: show the picture
-                    body += `<a href="/api/job/${encodeURIComponent(j.id)}.png" target="_blank"><img class="jimg" alt="job result" src="/api/job/${encodeURIComponent(j.id)}.png"></a>`;
             } else if (j.state === 'failed') {
                 body += `<div class="err" style="color:#ffb4ad;margin-top:10px">${esc((j.errors || ['failed']).join('; '))}</div>`;
             }
