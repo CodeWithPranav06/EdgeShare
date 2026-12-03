@@ -4,7 +4,7 @@
   python main.py worker <coordinator-ip> [worker-id] [--port 5000] [--no-failover] [--no-web]
   python main.py worker --discover [worker-id]
   python main.py submit <image-or-folder> [--host <coordinator-ip>] [--size 512] [--port 5000]
-  python main.py job <resize|enhance|blur|denoise|edges|upscale|sort|all> [--host <ip>] [--images DIR]
+  python main.py job <resize|blur|upscale|matmul|nqueens|collatz|mergesort|mandelbrot|raytrace|all> [--host <ip>] [--images DIR]
                                  [--image FILE] [--chunks N] [--no-verify]   (see networking/job.py)
 
 On a Mac, port 5000 is used by AirPlay Receiver: turn it off (System Settings >

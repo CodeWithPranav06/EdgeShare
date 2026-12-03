@@ -23,8 +23,6 @@ def small_image(width=320, height=241):
 @pytest.mark.parametrize("job_type,options,whole", [
     ("blur", {"radius": 6}, lambda img: apply_filter(img, "blur", radius=6)),
     ("blur", {"radius": 25}, lambda img: apply_filter(img, "blur", radius=25)),
-    ("denoise", {"size": 5}, lambda img: apply_filter(img, "denoise", size=5)),
-    ("edges", {}, lambda img: apply_filter(img, "edges")),
     ("upscale", {}, upscale_image),
 ])
 def test_strip_jobs_have_no_seams(job_type, options, whole):
@@ -58,61 +56,39 @@ def test_resize_batch_one_task_per_photo_and_zip_output():
     assert sizes == [(300, 225), (200, 300)]                      # aspect ratio kept
 
 
-def test_enhance_batch_matches_the_single_photo_task():
-    photos = [("p%d.jpg" % i, jobs.sample_photo(400, 300, seed=i)) for i in range(3)]
-    tasks, (answer, output) = run("enhance", photos=photos)
-    with zipfile.ZipFile(io.BytesIO(output)) as archive:
-        first = archive.read("p0_enhance.png")
-    assert first == run_task("enhance", {}, photos[0][1])[0]
-    assert answer["photos"] == 3 and len(answer["checksum"]) == 16
-
-
 def test_generated_photos_by_count():
     tasks = jobs.split("resize", photos=3)
     assert [t["name"] for t in tasks] == ["photo_000.jpg", "photo_001.jpg", "photo_002.jpg"]
 
 
-def test_sort_job_sorts_every_record():
-    data = jobs.sample_records(20_000)
-    tasks, (answer, output) = run("sort", data=data, chunks=6)
-    size = jobs.RECORD_SIZE
-    expected = sorted(data[i:i + size] for i in range(0, len(data), size))
-    assert output == b"".join(expected)
-    assert answer["records"] == 20_000 and answer["sorted"] is True
-    # range partitioning: every key in one task is below every key in the next task
-    for left, right in zip(tasks, tasks[1:]):
-        assert max(left["payload"][i:i + 10] for i in range(0, len(left["payload"]), size)) < \
-            min(right["payload"][i:i + 10] for i in range(0, len(right["payload"]), size))
-
-
 def test_distributed_answer_equals_one_laptop_answer():
     """networking/job.py compares these two summaries to print 'correct: YES'."""
-    tasks = jobs.split("denoise", image=small_image(), size=3, chunks=5)
+    tasks = jobs.split("blur", image=small_image(), radius=5, chunks=5)
     results, _ = run_local(tasks)
     shuffled = dict(reversed(list(results.items())))              # results arrive in any order
-    assert jobs.merge("denoise", tasks, shuffled)[0] == jobs.merge("denoise", tasks, results)[0]
+    assert jobs.merge("blur", tasks, shuffled)[0] == jobs.merge("blur", tasks, results)[0]
 
 
 def test_merge_refuses_missing_results():
-    tasks = jobs.split("sort", records=1000, chunks=4)
+    tasks = jobs.split("blur", image=small_image(), chunks=4)
     with pytest.raises(ValueError):
-        jobs.merge("sort", tasks, {})
+        jobs.merge("blur", tasks, {})
 
 
 def test_bad_options_rejected():
     with pytest.raises(ValueError):
         jobs.split("nope")
-    with pytest.raises(ValueError):
-        jobs.split("denoise", image=small_image(), size=4)
-    with pytest.raises(ValueError):
-        jobs.split("sort", data=b"not whole records")
+    for removed in ("enhance", "denoise", "edges", "sort"):        # no longer jobs
+        with pytest.raises(ValueError):
+            jobs.split(removed)
     with pytest.raises(ValueError):
         run_task("primes", {}, b"")                               # old task types are gone
 
 
 def test_output_types():
-    assert jobs.output_ext("enhance") == "zip" and jobs.output_ext("blur") == "png"
-    assert jobs.output_ext("sort") == "sorted"
+    assert jobs.output_ext("resize") == "zip" and jobs.output_ext("blur") == "png"
+    assert jobs.output_ext("nqueens") is None
+    assert not {"enhance", "denoise", "edges", "sort"} & set(jobs.JOB_TYPES)
 
 
 # ---- heavy compute jobs ----------------------------------------------------------

@@ -8,9 +8,8 @@ TaskCoordinator, so the page shows live backend state.
     GET  /api/state             coordinator.snapshot() + server info + web upload results (JSON)
     POST /api/submit?name=&size=  body = image bytes; queued through the normal SUBMIT path
     GET  /api/result/<task_id>  the resized image of a web upload
-    POST /api/job?type=resize|enhance|blur|denoise|edges|upscale|sort   run a demo job
-    GET  /api/job/<job_id>.<ext> a job's output: .png (big-image jobs), .zip (photo
-                                batches) or .sorted (the sorted records)
+    POST /api/job?type=<a job in compute.jobs.JOB_TYPES>   run a demo job
+    GET  /api/job/<job_id>.<ext> a job's output: .png (picture jobs) or .zip (photo batches)
 
 Uploads go through networking.submit.submit_bytes() to the coordinator's own TCP port,
 exactly like `python main.py submit`, so results are also saved in the output folder.
